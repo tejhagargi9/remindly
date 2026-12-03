@@ -124,6 +124,23 @@ Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cos
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch
 - [ ] **Later:** GitHub source, Slack Marketplace, Microsoft Teams, Outlook, Telegram, WhatsApp
 
+## AWS hosting (draft, to review)
+
+| Service | What it does | Cost |
+|---|---|---|
+| **EC2 t4g.small** | One server for everything: runs the API, worker, Discord bot, Postgres + pgvector and Redis in Docker | ~$13/month |
+| **EBS** | 20 GB disk | ~$2/month |
+| **Public IPv4 address** | Server address | ~$4/month |
+| **Bedrock** | The LLM (a cheap model like Amazon Nova Lite or Claude Haiku) and Titan embeddings | ~$2–8/month while testing |
+| **S3** | Nightly database backups | Pennies |
+| **SSM Parameter Store (standard)** | Stores secrets and keys, instead of Secrets Manager | Free |
+| **Caddy on the EC2** | Free HTTPS for `api.remindly.space`, so no $18/month load balancer is needed | Free |
+| **S3 + CloudFront** | Hosts the dashboard and landing page | Basically free at this size |
+| **AWS Budgets + CloudWatch basic** | Cost alerts and logs | Free |
+| **DNS** | Keep it at the domain registrar or Cloudflare, or use Route 53 | Free, or $0.50/month on Route 53 |
+
+**Estimated total:** ~$21–27/month while testing.
+
 ## Privacy
 
 - **Slack:** messages are searched live for your check and never stored.

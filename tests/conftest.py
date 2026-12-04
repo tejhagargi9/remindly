@@ -8,8 +8,13 @@ isn't reachable.
 
 from __future__ import annotations
 
-import asyncio
 import os
+
+# Before anything imports LiteLLM (test modules may import it directly):
+# stop it loading the developer's real .env into the test environment.
+os.environ["LITELLM_MODE"] = "PRODUCTION"
+
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 
 import pytest
@@ -29,6 +34,16 @@ BASE_URL = os.environ.get(
 )
 TEST_DB = "remindly_test"
 TEST_URL = make_url(BASE_URL).set(database=TEST_DB).render_as_string(hide_password=False)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_llm_budget() -> Iterator[None]:
+    """Each test starts with an unspent LLM token budget (no real waiting)."""
+    from remindly_core import llm
+
+    llm._budgets.clear()
+    yield
+    llm._budgets.clear()
 
 
 @pytest.fixture
@@ -85,4 +100,16 @@ async def session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
         factory = async_sessionmaker(bind=conn, expire_on_commit=False)
         async with factory() as s:
             yield s
+        await trans.rollback()
+
+
+@pytest.fixture
+async def sessionmaker(engine: AsyncEngine) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """For code that opens its own sessions and commits: commits become savepoints
+    inside one outer transaction that is rolled back after the test."""
+    async with engine.connect() as conn:
+        trans = await conn.begin()
+        yield async_sessionmaker(
+            bind=conn, expire_on_commit=False, join_transaction_mode="create_savepoint"
+        )
         await trans.rollback()

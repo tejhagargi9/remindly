@@ -80,7 +80,9 @@ class ChannelPicker(discord.ui.ChannelSelect["SetupView"]):
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        # Selection is applied on Save; just acknowledge the change.
+        # Remember the choice; it's applied on Save.
+        if self.view is not None:
+            self.view.selected = [str(c.id) for c in self.values]
         await interaction.response.defer()
 
 
@@ -90,6 +92,10 @@ class SetupView(discord.ui.View):
         self.bot = bot
         self.owner_id = owner_id
         self.picker = ChannelPicker(defaults)
+        # What Save applies. Starts as the current allow-list: discord.py reports
+        # an untouched picker as empty even though it shows the defaults, and
+        # treating that as "no channels" would wipe everything on a plain Save.
+        self.selected: list[str] = [str(d.id) for d in defaults]
         self.add_item(self.picker)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -105,7 +111,7 @@ class SetupView(discord.ui.View):
         guild = interaction.guild
         if guild is None:
             return
-        selected = [str(c.id) for c in self.picker.values]
+        selected = self.selected
         async with session_scope(self.bot.sessionmaker) as session:
             workspace = await get_workspace(session, Platform.DISCORD, str(guild.id))
             if workspace is None:  # e.g. the join event was missed

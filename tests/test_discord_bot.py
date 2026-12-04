@@ -157,3 +157,15 @@ async def test_hidden_channel_names_do_not_overwrite_real_ones(bot: RemindlyBot)
         names = {c.external_id: c.name for c in await list_channels(s, ws)}
     assert names == {str(gid + 1): "launch", str(gid + 2): "hidden channel"}
     await bot.on_guild_remove(guild)
+
+
+async def test_saving_an_untouched_picker_keeps_the_current_channels() -> None:
+    """Regression: discord.py reports an untouched picker as empty, which used to
+    wipe every allowed channel when an admin just opened setup and clicked Save."""
+    import discord
+
+    from remindly_discord.setup_command import SetupView
+
+    view = SetupView(None, owner_id=1, defaults=[discord.Object(id=11), discord.Object(id=22)])  # type: ignore[arg-type]
+    assert view.picker.values == []  # what discord.py reports before any change
+    assert view.selected == ["11", "22"]  # what Save applies

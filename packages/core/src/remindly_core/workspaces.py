@@ -27,13 +27,20 @@ from remindly_core.models import (
     Workspace,
 )
 
+# Stored for a new channel whose name the platform won't tell us.
+UNKNOWN_CHANNEL_NAME = "hidden channel"
+
 
 @dataclass(frozen=True)
 class ChannelInfo:
-    """A channel as the platform reports it."""
+    """A channel as the platform reports it.
+
+    `name` is None when the platform hides it (e.g. Discord hides the names of
+    channels the bot can't view). Existing names are then kept, not overwritten.
+    """
 
     external_id: str
-    name: str
+    name: str | None
 
 
 @dataclass
@@ -153,8 +160,14 @@ async def sync_channels(
     for ext_id, info in incoming.items():
         channel = existing.get(ext_id)
         if channel is None:
-            session.add(Channel(workspace_id=workspace.id, external_id=ext_id, name=info.name))
-        elif channel.name != info.name:
+            session.add(
+                Channel(
+                    workspace_id=workspace.id,
+                    external_id=ext_id,
+                    name=info.name or UNKNOWN_CHANNEL_NAME,
+                )
+            )
+        elif info.name is not None and channel.name != info.name:
             channel.name = info.name
 
     gone = [c.id for ext_id, c in existing.items() if ext_id not in incoming]
@@ -173,9 +186,13 @@ async def upsert_channel(session: AsyncSession, workspace: Workspace, info: Chan
     channel = result.scalar_one_or_none()
     if channel is None:
         session.add(
-            Channel(workspace_id=workspace.id, external_id=info.external_id, name=info.name)
+            Channel(
+                workspace_id=workspace.id,
+                external_id=info.external_id,
+                name=info.name or UNKNOWN_CHANNEL_NAME,
+            )
         )
-    else:
+    elif info.name is not None:
         channel.name = info.name
     await session.flush()
 

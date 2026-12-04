@@ -57,9 +57,9 @@ def test_missing_read_permissions() -> None:
         missing_read_permissions(discord.Permissions(view_channel=True, read_message_history=True))
         == []
     )
-    assert missing_read_permissions(discord.Permissions.none()) == [
-        "View Channel",
-        "Read Message History",
+    assert missing_read_permissions(discord.Permissions.none()) == ["View Channel"]
+    assert missing_read_permissions(discord.Permissions(view_channel=True)) == [
+        "Read Message History"
     ]
 
 
@@ -136,3 +136,24 @@ async def test_ready_catches_up_on_joins_and_removals(
         assert await get_workspace(s, Platform.DISCORD, str(kept)) is not None
         assert await get_workspace(s, Platform.DISCORD, str(removed_while_offline)) is None
     await bot.on_guild_remove(current[0])
+
+
+@pytest.mark.integration
+async def test_hidden_channel_names_do_not_overwrite_real_ones(bot: RemindlyBot) -> None:
+    gid = _gid()
+    launch = fake_channel(gid + 1, "launch")
+    guild = fake_guild(gid, "Acme", [launch])
+    await bot.on_guild_join(guild)
+
+    # The bot loses View Channel: Discord sends the channel with a hidden name.
+    hidden = fake_channel(gid + 1, "___hidden___", guild=guild)
+    await bot.on_guild_channel_update(launch, hidden)
+    # A brand-new channel it can't see still gets a readable placeholder.
+    await bot.on_guild_channel_create(fake_channel(gid + 2, "___hidden___", guild=guild))
+
+    async with bot.sessionmaker() as s:
+        ws = await get_workspace(s, Platform.DISCORD, str(gid))
+        assert ws is not None
+        names = {c.external_id: c.name for c in await list_channels(s, ws)}
+    assert names == {str(gid + 1): "launch", str(gid + 2): "hidden channel"}
+    await bot.on_guild_remove(guild)

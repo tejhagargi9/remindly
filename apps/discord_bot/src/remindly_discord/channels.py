@@ -19,8 +19,13 @@ def is_readable_type(channel: discord.abc.GuildChannel) -> bool:
     return channel.type in READABLE_CHANNEL_TYPES
 
 
+# Discord sends this instead of the real name for channels the bot can't view.
+HIDDEN_CHANNEL_NAME = "___hidden___"
+
+
 def channel_info(channel: discord.abc.GuildChannel) -> ChannelInfo:
-    return ChannelInfo(external_id=str(channel.id), name=channel.name)
+    name = None if channel.name == HIDDEN_CHANNEL_NAME else channel.name
+    return ChannelInfo(external_id=str(channel.id), name=name)
 
 
 def readable_channels(guild: discord.Guild) -> list[ChannelInfo]:
@@ -29,9 +34,11 @@ def readable_channels(guild: discord.Guild) -> list[ChannelInfo]:
 
 def missing_read_permissions(permissions: discord.Permissions) -> list[str]:
     """What the bot still needs in a channel to read it, in plain words."""
-    missing = []
+    # Without View Channel, Discord reports every other permission as missing
+    # too, so asking for more would be guesswork.
     if not permissions.view_channel:
-        missing.append("View Channel")
+        return ["View Channel"]
+    missing = []
     if not permissions.read_message_history:
         missing.append("Read Message History")
     return missing

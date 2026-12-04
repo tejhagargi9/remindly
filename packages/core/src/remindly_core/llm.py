@@ -16,9 +16,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Literal
 
-# LiteLLM's default "DEV" mode loads ./.env into os.environ on import, which
-# leaks every secret into the process environment. Settings reads .env instead,
-# and configure_llm() passes only the provider keys LiteLLM needs.
+# Belt and braces: remindly_core/__init__.py already sets this (see there).
 os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
 
 import litellm

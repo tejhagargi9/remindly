@@ -18,7 +18,7 @@ export function SiteHeader() {
             <Link
               key={l.href}
               href={l.href}
-              className="text-[0.95rem] text-ink/70 transition-colors hover:text-ink"
+              className="text-[0.95rem] text-fg/70 transition-colors hover:text-fg"
             >
               {l.label}
             </Link>

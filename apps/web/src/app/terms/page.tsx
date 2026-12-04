@@ -1,11 +1,14 @@
 import type { Metadata } from "next";
 import { LegalPage } from "@/components/site/legal-page";
+import { pageMetadata } from "@/lib/seo";
 import { site } from "@/lib/site";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
   title: "Terms of service",
-  description: "The terms for installing and using Remindly on Discord and Slack.",
-};
+  path: "/terms",
+  description:
+    "Terms of service for Remindly, the AI app for Slack and Discord that checks your message for missing context before you send it.",
+});
 
 const toc = [
   { id: "agreement", label: "The agreement" },
@@ -25,6 +28,7 @@ const toc = [
 export default function TermsPage() {
   return (
     <LegalPage
+      path="/terms"
       title="Terms of service"
       toc={toc}
       intro={

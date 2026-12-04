@@ -33,12 +33,25 @@ class Settings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379/0"
 
     # Models (LiteLLM model strings, so the provider can change without code changes).
-    llm_classify_model: str = "anthropic/claude-opus-5-5"
-    llm_extract_model: str = "anthropic/claude-opus-5-5"
-    llm_judge_model: str = "anthropic/claude-opus-5-5"
-    embedding_model: str = "voyage/voyage-3.5-lite"
+    llm_classify_model: str = "groq/openai/gpt-oss-20b"
+    llm_extract_model: str = "groq/openai/gpt-oss-120b"
+    llm_judge_model: str = "groq/openai/gpt-oss-120b"
+    # "local/<model>" runs on our own machine with fastembed (free, no API key);
+    # anything else is a LiteLLM embedding model string.
+    embedding_model: str = "local/BAAI/bge-small-en-v1.5"
     # Must match the vector column size in the database (see models.EMBEDDING_DIMENSIONS).
-    embedding_dimensions: int = 1024
+    embedding_dimensions: int = 384
+    # Our own pacing, kept under the provider's limit (Groq free tier: 8,000/min).
+    llm_tokens_per_minute: int = Field(default=7000, gt=0)
+
+    # Memory pipeline
+    backfill_days: int = Field(default=90, ge=0)
+    backfill_max_messages_per_channel: int = Field(default=5000, ge=0)
+    # Messages further apart than this (with no reply link) start a new conversation.
+    thread_gap_minutes: int = Field(default=30, gt=0)
+    thread_max_messages: int = Field(default=50, gt=1)
+    # Wait until a conversation has been quiet this long before extracting facts.
+    extraction_quiet_seconds: int = Field(default=120, ge=0)
 
     # Provider API keys, handed to LiteLLM explicitly (see llm.configure_llm).
     groq_api_key: SecretStr | None = None

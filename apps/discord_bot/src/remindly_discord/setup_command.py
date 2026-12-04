@@ -137,6 +137,10 @@ class SetupView(discord.ui.View):
         await interaction.response.edit_message(
             content=summary_text(change.allowed, change.removed, cannot_read), view=None
         )
+        # Read the history of newly allowed channels in the background.
+        for channel in change.added:
+            if channel.external_id not in cannot_read:
+                self.bot.backfiller.start(guild, channel.external_id)
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, row=1)
     async def cancel(

@@ -36,6 +36,16 @@ TEST_DB = "remindly_test"
 TEST_URL = make_url(BASE_URL).set(database=TEST_DB).render_as_string(hide_password=False)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_llm_budget() -> Iterator[None]:
+    """Each test starts with an unspent LLM token budget (no real waiting)."""
+    from remindly_core import llm
+
+    llm._budget = None
+    yield
+    llm._budget = None
+
+
 @pytest.fixture
 def settings() -> Settings:
     return Settings(environment="test", _env_file=None)
@@ -90,4 +100,16 @@ async def session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
         factory = async_sessionmaker(bind=conn, expire_on_commit=False)
         async with factory() as s:
             yield s
+        await trans.rollback()
+
+
+@pytest.fixture
+async def sessionmaker(engine: AsyncEngine) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """For code that opens its own sessions and commits: commits become savepoints
+    inside one outer transaction that is rolled back after the test."""
+    async with engine.connect() as conn:
+        trans = await conn.begin()
+        yield async_sessionmaker(
+            bind=conn, expire_on_commit=False, join_transaction_mode="create_savepoint"
+        )
         await trans.rollback()

@@ -149,3 +149,34 @@ def test_post_target_uses_the_parent_for_threads() -> None:
     assert _post_target(text) == (text, None)
     assert _post_target(thread) == (text, thread)
     assert _post_target(MagicMock(spec=discord.VoiceChannel)) == (None, None)
+
+
+def test_placeholders_are_found_and_filled() -> None:
+    from remindly_discord.remindly_command import fill, placeholders
+
+    text = "Environment: <staging/production>, PR <link> and <link>"
+    assert placeholders(text) == ["staging/production", "link"]
+    assert fill(text, {"staging/production": "production", "link": "#412"}) == (
+        "Environment: production, PR #412 and #412"
+    )
+    assert placeholders("Needs migration 0091 first.") == []
+
+
+def test_filled_suggestions_go_into_the_message() -> None:
+    state = DraftState("Deploying", result(nudges=NUDGES))
+    assert state.needs_filling(1) == ["staging/production"]
+    assert state.needs_filling(2) == []
+    state.filled[1] = "Environment: production"
+    state.added |= {1, 2}
+    assert state.needs_filling(1) == []
+    assert state.final_text() == ("Deploying\nEnvironment: production\nNeeds migration 0091 first.")
+
+
+async def test_fill_popup_asks_only_for_the_blanks() -> None:
+    from remindly_discord.remindly_command import FillModal
+
+    bot: Any = MagicMock()
+    view = NudgeView(bot, DraftState("Deploying", result(nudges=NUDGES)), attachment=None,
+                     can_post=True)  # fmt: skip
+    modal = FillModal(view, [1, 2])
+    assert list(modal.fields) == ["staging/production"]

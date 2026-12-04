@@ -13,6 +13,7 @@ without it the Post button simply doesn't appear.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -63,18 +64,42 @@ class DraftState:
     added: set[int] = field(default_factory=set)  # nudge indexes whose text was added
     not_useful: set[int] = field(default_factory=set)
     posted: bool = False
+    # Suggested text with its <placeholders> filled in by the user, by nudge index.
+    filled: dict[int, str] = field(default_factory=dict)
 
     @property
     def insertable(self) -> list[int]:
         return [i for i, n in enumerate(self.result.nudges) if n.insert_text]
 
+    def insert_for(self, index: int) -> str:
+        return self.filled.get(index, self.result.nudges[index].insert_text)
+
+    def needs_filling(self, index: int) -> list[str]:
+        return [] if index in self.filled else placeholders(self.result.nudges[index].insert_text)
+
     def final_text(self) -> str:
-        return final_text(self.draft, self.result.nudges, self.added)
+        return final_text(self.draft, self.result.nudges, self.added, self.filled)
 
 
-def final_text(draft: str, nudges: list[NudgeOut], added: set[int]) -> str:
+_PLACEHOLDER = re.compile(r"<([^<>\n]{1,45})>")
+MAX_MODAL_FIELDS = 5  # Discord's limit
+
+
+def placeholders(text: str) -> list[str]:
+    """The blanks in a suggestion, e.g. "Environment: <staging/production>"."""
+    return list(dict.fromkeys(_PLACEHOLDER.findall(text)))
+
+
+def fill(text: str, values: dict[str, str]) -> str:
+    return _PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), text)
+
+
+def final_text(
+    draft: str, nudges: list[NudgeOut], added: set[int], filled: dict[int, str] | None = None
+) -> str:
     """The draft plus the suggested text of each added nudge, one per line."""
-    extra = [nudges[i].insert_text for i in sorted(added) if nudges[i].insert_text]
+    filled = filled or {}
+    extra = [filled.get(i, nudges[i].insert_text) for i in sorted(added) if nudges[i].insert_text]
     return "\n".join([draft.rstrip(), *extra])
 
 
@@ -163,6 +188,32 @@ class DraftModal(discord.ui.Modal, title="Check a message with Remindly"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
         await check_and_reply(self.bot, interaction, self.text.value, self.attachment)
+
+
+class FillModal(discord.ui.Modal, title="Fill in the details"):
+    """Asks only for the blanks in the suggestions being added."""
+
+    def __init__(self, view: NudgeView, indexes: list[int]) -> None:
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.nudge_view = view
+        self.indexes = indexes
+        names: list[str] = []
+        for i in indexes:
+            names += [n for n in view.state.needs_filling(i) if n not in names]
+        self.fields: dict[str, discord.ui.TextInput[FillModal]] = {}
+        for name in names[:MAX_MODAL_FIELDS]:
+            field_input: discord.ui.TextInput[FillModal] = discord.ui.TextInput(
+                label=name[:45], placeholder=name[:100], max_length=200
+            )
+            self.fields[name] = field_input
+            self.add_item(field_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        values = {name: f.value.strip() for name, f in self.fields.items()}
+        state = self.nudge_view.state
+        for i in self.indexes:
+            state.filled[i] = fill(state.result.nudges[i].insert_text, values)
+        await self.nudge_view.add(interaction, self.indexes)
 
 
 class _Button(discord.ui.Button["NudgeView"]):
@@ -255,16 +306,13 @@ class NudgeView(discord.ui.View):
         if action == "add" and index is not None:
             if index in state.added:
                 state.added.discard(index)
+                await self._redraw(interaction)
             else:
-                state.added.add(index)
-                await self._feedback(index, FeedbackAction.ADDED)
-            await self._redraw(interaction)
+                await self._add_or_ask(interaction, [index])
         elif action == "add_all":
-            for i in state.insertable:
-                if i not in state.added:
-                    state.added.add(i)
-                    await self._feedback(i, FeedbackAction.ADDED)
-            await self._redraw(interaction)
+            await self._add_or_ask(
+                interaction, [i for i in state.insertable if i not in state.added]
+            )
         elif action == "not_useful" and index is not None:
             state.not_useful.add(index)
             state.added.discard(index)
@@ -280,6 +328,20 @@ class NudgeView(discord.ui.View):
             )
         elif action == "post":
             await self._post(interaction)
+
+    async def _add_or_ask(self, interaction: discord.Interaction, indexes: list[int]) -> None:
+        """Add suggestions; if any has blanks, ask for them first in a small popup."""
+        if any(self.state.needs_filling(i) for i in indexes):
+            await interaction.response.send_modal(FillModal(self, indexes))
+        else:
+            await self.add(interaction, indexes)
+
+    async def add(self, interaction: discord.Interaction, indexes: list[int]) -> None:
+        for i in indexes:
+            if i not in self.state.added:
+                self.state.added.add(i)
+                await self._feedback(i, FeedbackAction.ADDED)
+        await self._redraw(interaction)
 
     async def _post(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()

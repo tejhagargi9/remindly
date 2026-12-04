@@ -4,7 +4,7 @@
  */
 export const site = {
   name: "Remindly",
-  tagline: "Remember what matters before you hit send.",
+  tagline: "Catch what you forgot before you hit send.",
   url: "https://remindly.space",
   dashboardUrl: "https://app.remindly.space",
   contactEmail: "tejhagargi9@gmail.com",

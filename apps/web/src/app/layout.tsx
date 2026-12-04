@@ -20,11 +20,11 @@ const instrumentSerif = Instrument_Serif({
 export const metadata: Metadata = {
   metadataBase: new URL(site.url),
   title: {
-    default: "Remindly: remember what matters before you hit send",
+    default: "Remindly: catch what you forgot before you hit send",
     template: "%s · Remindly",
   },
   description:
-    "Remindly is an AI teammate for Discord and Slack. Run /remindly before you post and it tells you what you're missing, with the message it came from.",
+    "Run /remindly before you post in Discord or Slack. It catches what your message is missing, like an unanswered question or the detail your team always asks for, and shows the message it came from.",
   openGraph: {
     title: "Remindly",
     description: site.tagline,

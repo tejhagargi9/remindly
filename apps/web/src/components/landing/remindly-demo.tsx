@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, CornerDownLeft, EyeOff, Hash, RotateCcw, TriangleAlert } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Check, CornerDownLeft, EyeOff, Hash, TriangleAlert } from "lucide-react";
+import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 type Nudge = {
@@ -39,205 +39,386 @@ const NUDGES: Nudge[] = [
   },
 ];
 
-type Phase = "draft" | "checking" | "results" | "sent";
+const ALL_IDS = NUDGES.map((n) => n.id);
 
+type Phase = "typing" | "ready" | "checking" | "results" | "sent";
+type Target = "run" | "migration" | "eta" | "send";
+
+type DemoState = {
+  phase: Phase;
+  typed: string;
+  added: string[];
+  pressed: Target | null;
+};
+
+const INITIAL: DemoState = { phase: "typing", typed: "", added: [], pressed: null };
+// Shown as a still frame when the visitor prefers reduced motion.
+const STILL: DemoState = { phase: "results", typed: DRAFT, added: ALL_IDS, pressed: null };
+
+/**
+ * Self-playing /remindly demo. A scripted cursor types the draft, runs the
+ * check, adds both nudges and sends. It is display-only: nothing here is
+ * clickable or focusable.
+ */
 export function RemindlyDemo() {
-  const [phase, setPhase] = useState<Phase>("draft");
-  const [added, setAdded] = useState<string[]>([]);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const autoRan = useRef(false);
+  const [state, setState] = useState<DemoState>(STILL);
+  const [cursor, setCursor] = useState({ x: 0, y: 0, visible: false, down: false });
+  const [reducedMotion, setReducedMotion] = useState(false);
 
-  const message = DRAFT + NUDGES.filter((n) => added.includes(n.id)).map((n) => n.addText).join("");
+  const stageRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const targets = useRef<Partial<Record<Target, HTMLElement | null>>>({});
+  const visibleRef = useRef(false);
 
-  function runCheck() {
-    setAdded([]);
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduce) {
-      setPhase("results");
+      setReducedMotion(true);
       return;
     }
-    setPhase("checking");
-    window.setTimeout(() => setPhase("results"), 900);
-  }
 
-  // Run the check once, the first time the demo scrolls into view.
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-    const io = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting && !autoRan.current) {
-          autoRan.current = true;
-          window.setTimeout(runCheck, 700);
-          io.disconnect();
+    let cancelled = false;
+
+    // Until it starts, the card shows the finished frame. It starts once the
+    // visitor has scrolled and the whole card is on screen; after that it keeps
+    // playing while any of it is visible.
+    const card = cardRef.current ?? stage;
+    let started = false;
+    let onScreen = false;
+
+    const tryStart = () => {
+      if (started || window.scrollY <= 0) return;
+      const r = card.getBoundingClientRect();
+      const vh = window.innerHeight;
+      const whollyVisible =
+        r.height <= vh ? r.top >= 0 && r.bottom <= vh : r.top <= vh * 0.1; // taller than the screen
+      if (whollyVisible) {
+        started = true;
+        window.removeEventListener("scroll", tryStart);
+        window.removeEventListener("resize", tryStart);
+      }
+      visibleRef.current = started && onScreen && !document.hidden;
+    };
+    window.addEventListener("scroll", tryStart, { passive: true });
+    window.addEventListener("resize", tryStart);
+
+    const io = new IntersectionObserver(([entry]) => {
+      onScreen = entry.isIntersecting;
+      visibleRef.current = started && onScreen && !document.hidden;
+      tryStart();
+    });
+    io.observe(card);
+    const onVisibility = () => {
+      visibleRef.current = started && onScreen && !document.hidden;
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    // Waits `ms`, then holds while the demo is off-screen or the tab is hidden.
+    const sleep = async (ms: number) => {
+      await new Promise((r) => setTimeout(r, ms));
+      while (!cancelled && (!visibleRef.current || document.hidden)) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      if (cancelled) throw new Error("cancelled");
+    };
+
+    const restPoint = () => {
+      const s = stage.getBoundingClientRect();
+      return { x: s.width * 0.78, y: s.height * 0.92 };
+    };
+
+    const moveTo = async (t: Target) => {
+      const el = targets.current[t];
+      if (!el) return;
+      const s = stage.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      setCursor((c) => ({
+        ...c,
+        visible: true,
+        x: r.left - s.left + r.width * 0.58,
+        y: r.top - s.top + r.height * 0.62,
+      }));
+      await sleep(820);
+    };
+
+    const click = async (t: Target, after: () => void) => {
+      setCursor((c) => ({ ...c, down: true }));
+      setState((st) => ({ ...st, pressed: t }));
+      await sleep(140);
+      setCursor((c) => ({ ...c, down: false }));
+      setState((st) => ({ ...st, pressed: null }));
+      after();
+    };
+
+    const loop = async () => {
+      // Wait until the demo is first on screen.
+      await sleep(400);
+      for (;;) {
+        setState(INITIAL);
+        setCursor({ ...restPoint(), visible: false, down: false });
+        await sleep(500);
+
+        for (let i = 1; i <= DRAFT.length; i++) {
+          setState((st) => ({ ...st, typed: DRAFT.slice(0, i) }));
+          await sleep(DRAFT[i - 1] === " " ? 55 : 32);
         }
-      },
-      { threshold: 0.5 },
-    );
-    io.observe(el);
-    return () => io.disconnect();
+        setState((st) => ({ ...st, phase: "ready" }));
+        setCursor((c) => ({ ...c, visible: true }));
+        await sleep(450);
+
+        await moveTo("run");
+        await click("run", () => setState((st) => ({ ...st, phase: "checking" })));
+        await sleep(1100);
+        setState((st) => ({ ...st, phase: "results" }));
+        await sleep(1500);
+
+        for (const id of ALL_IDS) {
+          await moveTo(id as Target);
+          await click(id as Target, () =>
+            setState((st) => ({ ...st, added: [...st.added, id] })),
+          );
+          await sleep(750);
+        }
+
+        await moveTo("send");
+        await click("send", () => setState((st) => ({ ...st, phase: "sent" })));
+        await sleep(300);
+        setCursor((c) => ({ ...c, ...restPoint() }));
+        await sleep(3200);
+        setCursor((c) => ({ ...c, visible: false }));
+        await sleep(600);
+      }
+    };
+
+    loop().catch(() => {
+      /* cancelled on unmount */
+    });
+
+    return () => {
+      cancelled = true;
+      io.disconnect();
+      window.removeEventListener("scroll", tryStart);
+      window.removeEventListener("resize", tryStart);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
-  function toggle(id: string) {
-    setAdded((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  }
-
-  function reset() {
-    setAdded([]);
-    setPhase("draft");
-  }
+  const setTarget = (t: Target) => (el: HTMLElement | null) => {
+    targets.current[t] = el;
+  };
 
   return (
-    <div
-      ref={rootRef}
-      className="overflow-hidden rounded-[1.25rem] border border-white/70 bg-white/80 shadow-[0_30px_80px_-30px_rgba(40,44,120,0.35)] backdrop-blur-xl"
-    >
-      {/* Channel bar */}
-      <div className="flex items-center justify-between border-b border-border/70 px-5 py-3">
-        <div className="flex items-center gap-1.5 text-[0.95rem] font-medium text-ink">
-          <Hash className="size-4 text-slate" aria-hidden />
-          payments
-        </div>
-        <span className="text-xs text-slate">Your team chat</span>
-      </div>
-
-      <div className="space-y-5 px-5 pt-5 pb-5 sm:px-6">
-        {/* Earlier conversation, faded */}
-        <ul className="space-y-3 text-sm" aria-label="Earlier messages">
-          <ChatLine author="Amit" time="Yesterday 18:02" faded>
-            Any ETA on the retry fix? Support keeps asking.
-          </ChatLine>
-          <ChatLine author="Priya" time="Yesterday 18:10" faded>
-            Tej is on it, I think.
-          </ChatLine>
-          {phase === "sent" && (
-            <li className="nudge-in">
-              <ChatBody author="You" time="Just now">
-                {message}
-              </ChatBody>
-            </li>
-          )}
-        </ul>
-
-        {phase !== "sent" ? (
-          <>
-            {/* Composer */}
-            <div className="rounded-xl border border-border bg-frost/70 px-4 py-3">
-              <p className="text-sm leading-relaxed text-ink">
-                <span className="mr-1.5 rounded-md bg-lilac/70 px-1.5 py-0.5 text-[0.8rem] font-medium text-iris">
-                  /remindly
-                </span>
-                {message}
-              </p>
-            </div>
-
-            {/* Private reply */}
-            <div aria-live="polite">
-              {phase === "draft" && (
-                <div className="flex justify-end">
-                  <Button
-                    onClick={runCheck}
-                    className="h-9 rounded-full bg-ink px-4 hover:bg-iris"
-                  >
-                    <CornerDownLeft data-icon="inline-start" />
-                    Run /remindly
-                  </Button>
-                </div>
-              )}
-
-              {phase === "checking" && (
-                <p className="flex items-center gap-2 text-sm text-slate">
-                  <span className="relative flex size-2">
-                    <span className="absolute inline-flex size-full animate-ping rounded-full bg-iris/60" />
-                    <span className="relative inline-flex size-2 rounded-full bg-iris" />
-                  </span>
-                  Checking what your team said…
-                </p>
-              )}
-
-              {phase === "results" && (
-                <div className="space-y-3">
-                  <p className="flex items-center gap-1.5 text-xs text-slate">
-                    <EyeOff className="size-3.5" aria-hidden />
-                    Only you can see this
-                  </p>
-                  <ul className="space-y-2.5">
-                    {NUDGES.map((n, i) => {
-                      const isAdded = added.includes(n.id);
-                      return (
-                        <li
-                          key={n.id}
-                          className="nudge-in rounded-xl border border-border bg-white px-4 py-3"
-                          style={{ animationDelay: `${i * 140}ms` }}
-                        >
-                          <div className="flex items-start gap-3">
-                            <TriangleAlert
-                              className="mt-0.5 size-4 shrink-0 text-amber-note"
-                              aria-hidden
-                            />
-                            <div className="min-w-0 flex-1 space-y-1.5">
-                              <p className="text-sm font-medium text-ink">{n.text}</p>
-                              <blockquote className="border-l-2 border-lilac pl-3 text-[0.8rem] leading-relaxed text-slate">
-                                “{n.source.quote}”
-                                <footer className="mt-0.5 text-[0.75rem] text-slate/80">
-                                  {n.source.author} in #{n.source.channel}, {n.source.when}
-                                </footer>
-                              </blockquote>
-                            </div>
-                            <Button
-                              variant={isAdded ? "secondary" : "outline"}
-                              size="sm"
-                              aria-pressed={isAdded}
-                              onClick={() => toggle(n.id)}
-                              className={cn(
-                                "shrink-0 rounded-full px-3",
-                                isAdded && "border-iris/30 bg-lilac/50 text-iris",
-                              )}
-                            >
-                              {isAdded ? (
-                                <>
-                                  <Check data-icon="inline-start" />
-                                  Added
-                                </>
-                              ) : (
-                                "Add"
-                              )}
-                            </Button>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  <div className="flex justify-end gap-2 pt-1">
-                    <Button variant="ghost" size="sm" className="rounded-full px-3" onClick={reset}>
-                      Cancel
-                    </Button>
-                    <Button
-                      size="sm"
-                      className="rounded-full bg-ink px-4 hover:bg-iris"
-                      onClick={() => setPhase("sent")}
-                    >
-                      Send
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </>
-        ) : (
-          <div className="flex items-center justify-between gap-3 rounded-xl bg-frost/70 px-4 py-3 text-sm text-slate">
-            <span>
-              {added.length === 0
-                ? "Sent as it was. Remindly never changes a message without your click."
-                : `Sent with ${added.length} ${added.length === 1 ? "addition" : "additions"} you chose.`}
-            </span>
-            <Button variant="outline" size="sm" className="shrink-0 rounded-full px-3" onClick={reset}>
-              <RotateCcw data-icon="inline-start" />
-              Try again
-            </Button>
+    <figure className="m-0">
+      <figcaption className="sr-only">
+        Demo: someone types &ldquo;{DRAFT}&rdquo; and runs /remindly. Remindly privately points
+        out that the PR needs the orders DB migration before deploy, and that Amit asked for an
+        ETA, each with the message it came from. They add both and send.
+      </figcaption>
+      <div
+        ref={cardRef}
+        aria-hidden
+        className="pointer-events-none overflow-hidden rounded-[1.25rem] border border-white/70 bg-white/80 shadow-[0_30px_80px_-30px_rgba(40,44,120,0.35)] backdrop-blur-xl select-none"
+      >
+        {/* Channel bar */}
+        <div className="flex items-center justify-between border-b border-border/70 px-5 py-3">
+          <div className="flex items-center gap-1.5 text-[0.95rem] font-medium text-ink">
+            <Hash className="size-4 text-slate" />
+            payments
           </div>
-        )}
+          <span className="text-xs text-slate">Your team chat</span>
+        </div>
+
+        <div ref={stageRef} className="relative grid px-5 pt-5 pb-5 sm:px-6">
+          {/* Invisible copy of the tallest state, so the card never changes height. */}
+          <div className="invisible col-start-1 row-start-1">
+            <DemoBody state={STILL} />
+          </div>
+          <div className="col-start-1 row-start-1 self-end">
+            <DemoBody state={state} setTarget={setTarget} />
+          </div>
+
+          {!reducedMotion && <MacCursor {...cursor} />}
+        </div>
       </div>
+    </figure>
+  );
+}
+
+function DemoBody({
+  state,
+  setTarget,
+}: {
+  state: DemoState;
+  setTarget?: (t: Target) => (el: HTMLElement | null) => void;
+}) {
+  const { phase, typed, added, pressed } = state;
+  const message =
+    typed + NUDGES.filter((n) => added.includes(n.id)).map((n) => n.addText).join("");
+  const ref = (t: Target) => (setTarget ? setTarget(t) : undefined);
+  const press = (t: Target) => pressed === t && "scale-[0.96] brightness-95";
+
+  return (
+    <div className="space-y-5">
+      <ul className="space-y-3 text-sm">
+        <ChatLine author="Amit" time="Yesterday 18:02" faded>
+          Any ETA on the retry fix? Support keeps asking.
+        </ChatLine>
+        <ChatLine author="Priya" time="Yesterday 18:10" faded>
+          Tej is on it, I think.
+        </ChatLine>
+        {phase === "sent" && (
+          <li className="nudge-in">
+            <ChatBody author="You" time="Just now">
+              {message}
+            </ChatBody>
+          </li>
+        )}
+      </ul>
+
+      {phase === "sent" ? (
+        <p className="nudge-in flex items-center gap-2 rounded-xl bg-frost/70 px-4 py-3 text-sm text-slate">
+          <Check className="size-4 text-iris" />
+          Sent with the {added.length === 1 ? "addition" : `${added.length} additions`} you chose.
+        </p>
+      ) : (
+        <>
+          {/* Composer */}
+          <div className="rounded-xl border border-border bg-frost/70 px-4 py-3">
+            <p className="min-h-[1.625em] text-sm leading-relaxed text-ink">
+              <span className="mr-1.5 rounded-md bg-lilac/70 px-1.5 py-0.5 text-[0.8rem] font-medium text-iris">
+                /remindly
+              </span>
+              {message}
+              {phase === "typing" && (
+                <span className="ml-px inline-block h-[1.05em] w-px translate-y-[0.15em] animate-pulse bg-ink" />
+              )}
+            </p>
+          </div>
+
+          {(phase === "typing" || phase === "ready") && (
+            <div className="flex justify-end">
+              <span
+                ref={ref("run")}
+                className={cn(
+                  buttonVariants(),
+                  "h-9 rounded-full bg-ink px-4 transition-transform",
+                  phase === "typing" && "opacity-40",
+                  press("run"),
+                )}
+              >
+                <CornerDownLeft data-icon="inline-start" />
+                Run /remindly
+              </span>
+            </div>
+          )}
+
+          {phase === "checking" && (
+            <p className="flex items-center gap-2 text-sm text-slate">
+              <span className="relative flex size-2">
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-iris/60" />
+                <span className="relative inline-flex size-2 rounded-full bg-iris" />
+              </span>
+              Checking what your team said…
+            </p>
+          )}
+
+          {phase === "results" && (
+            <div className="space-y-3">
+              <p className="flex items-center gap-1.5 text-xs text-slate">
+                <EyeOff className="size-3.5" />
+                Only you can see this
+              </p>
+              <ul className="space-y-2.5">
+                {NUDGES.map((n, i) => {
+                  const isAdded = added.includes(n.id);
+                  return (
+                    <li
+                      key={n.id}
+                      className="nudge-in rounded-xl border border-border bg-white px-4 py-3"
+                      style={{ animationDelay: `${i * 140}ms` }}
+                    >
+                      <div className="flex items-start gap-3">
+                        <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-note" />
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <p className="text-sm font-medium text-ink">{n.text}</p>
+                          <blockquote className="border-l-2 border-lilac pl-3 text-[0.8rem] leading-relaxed text-slate">
+                            “{n.source.quote}”
+                            <span className="mt-0.5 block text-[0.75rem] text-slate/80">
+                              {n.source.author} in #{n.source.channel}, {n.source.when}
+                            </span>
+                          </blockquote>
+                        </div>
+                        <span
+                          ref={ref(n.id as Target)}
+                          className={cn(
+                            buttonVariants({ variant: isAdded ? "secondary" : "outline", size: "sm" }),
+                            "shrink-0 rounded-full px-3 transition-transform",
+                            isAdded && "border-iris/30 bg-lilac/50 text-iris",
+                            press(n.id as Target),
+                          )}
+                        >
+                          {isAdded ? (
+                            <>
+                              <Check data-icon="inline-start" />
+                              Added
+                            </>
+                          ) : (
+                            "Add"
+                          )}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="flex justify-end gap-2 pt-1">
+                <span className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "rounded-full px-3")}>
+                  Cancel
+                </span>
+                <span
+                  ref={ref("send")}
+                  className={cn(
+                    buttonVariants({ size: "sm" }),
+                    "rounded-full bg-ink px-4 transition-transform",
+                    press("send"),
+                  )}
+                >
+                  Send
+                </span>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** macOS-style arrow pointer that glides between targets. */
+function MacCursor({ x, y, visible, down }: { x: number; y: number; visible: boolean; down: boolean }) {
+  return (
+    <div
+      className="absolute top-0 left-0 z-10 transition-[transform,opacity] duration-[780ms] ease-[cubic-bezier(0.45,0.05,0.2,1)]"
+      style={{ transform: `translate3d(${x}px, ${y}px, 0)`, opacity: visible ? 1 : 0 }}
+    >
+      <svg
+        width="22"
+        height="30"
+        viewBox="0 0 22 30"
+        className="-translate-x-[3px] -translate-y-[2px] drop-shadow-[0_2px_3px_rgba(0,0,0,0.3)] transition-transform duration-100"
+        style={{ transform: down ? "scale(0.86)" : "scale(1)", transformOrigin: "3px 2px" }}
+      >
+        <path
+          d="M3 2 L3 24.5 L8.6 19.3 L12.3 27.8 L16 26.2 L12.4 17.9 L20 17.9 Z"
+          fill="#000"
+          stroke="#fff"
+          strokeWidth="1.7"
+          strokeLinejoin="round"
+        />
+      </svg>
     </div>
   );
 }
@@ -273,10 +454,7 @@ function ChatBody({
 }) {
   return (
     <div className="flex gap-3">
-      <span
-        aria-hidden
-        className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-glacier to-lilac text-[0.7rem] font-semibold text-ink/80"
-      >
+      <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-glacier to-lilac text-[0.7rem] font-semibold text-ink/80">
         {author[0]}
       </span>
       <div className="min-w-0">

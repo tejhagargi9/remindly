@@ -9,7 +9,7 @@ export function SiteFooter() {
         <div className="space-y-3">
           <Wordmark />
           <p className="max-w-xs text-sm leading-relaxed text-slate">
-            An AI teammate for Discord and Slack that remembers what your team said.
+            Checks your message before you send it in Discord or Slack, and catches what you forgot.
           </p>
         </div>
         <nav aria-label="Product" className="space-y-3 text-sm">

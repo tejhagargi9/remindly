@@ -90,7 +90,7 @@ def test_render_nudged() -> None:
         "2. Usually included · added",
         "3. Missing context · marked not useful",
     ]
-    assert "↳ Dana in #general" in (embed.fields[0].value or "")
+    assert "Source: Dana in #general" in (embed.fields[0].value or "")
     assert embed.footer.text and "Only you can see this" in embed.footer.text
 
 
@@ -120,13 +120,16 @@ async def test_buttons_follow_the_nudges() -> None:
     assert labels(view) == [
         "Added 2", "Add 3",
         "Not useful 1", "Not useful 2", "Not useful 3",
-        "Add all", "Copy", "Edit", "Post",
+        "Post", "Add all", "Edit",
     ]  # fmt: skip
 
     no_post = NudgeView(
         bot, DraftState("ok then", result("complete")), attachment=None, can_post=False
     )
-    assert labels(no_post) == ["Copy", "Edit"]
+    assert labels(no_post) == ["Edit", "Copy"]  # no Post: Copy is the way out
+    assert "Manage Webhooks" in (
+        render(DraftState("ok then", result("complete")), can_post=False).footer.text or ""
+    )
 
     too_long = NudgeView(
         bot, DraftState("x" * (MAX_DRAFT + 1), result("complete")), attachment=None, can_post=True

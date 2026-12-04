@@ -103,7 +103,7 @@ The landing site is separate: `cd apps/web && npm install && npm run dev`.
 2. Under **Bot**, click **Reset Token** and copy the token to `DISCORD_BOT_TOKEN`. Then turn on **Message Content Intent** on the same page.
 3. Optional but handy in development: put your test server's ID in `DISCORD_DEV_GUILD_ID` so slash commands show up instantly. Without it they register globally. (Turn on Developer Mode in Discord, then right-click the server and choose **Copy Server ID**.)
 4. Start the bot with `uv run python -m remindly_discord`, or with Docker using `--profile discord`.
-5. Add it to your server. Open the link from `uv run python -m remindly_discord invite`, or `http://localhost:8000/install/discord` if the API is running. Remindly asks only for View Channels, Send Messages and Read Message History.
+5. Add it to your server. Open the link from `uv run python -m remindly_discord invite`, or `http://localhost:8000/install/discord` if the API is running. Remindly asks for View Channels, Send Messages and Read Message History, plus Manage Webhooks so `/remindly` can post a checked message for you in one click (untick it on the invite screen to turn posting off).
 6. In the server, run **`/remindly-setup`**. It needs the Manage Server permission. Pick the channels Remindly may read; it reads nothing until you do.
 
 **What Remindly does with servers and channels:**
@@ -156,7 +156,7 @@ Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cos
 - [x] **Phase 1a (Discord install):** install/uninstall tracking, `/remindly-setup` channel allow-list, install link
 - [x] **Phase 1b (Discord memory):** live message ingest + history backfill, conversation grouping, fact extraction (Groq `gpt-oss`), Voyage embeddings (`voyage-3.5-lite`, 1024 dims), superseding outdated facts, secret redaction
 - [x] **Phase 1c (check engine):** skip casual → classify → entities → retrieve (vector + keyword + entity + channel, RRF, recency) → rule checklist → LLM judge with fallbacks → rank; `POST /internal/check`, nudge feedback, drafts never stored
-- [x] **Phase 1d (`/remindly`):** private nudges with sources; Add / Add all / Not useful / Copy / Edit buttons; optional "Post" as the user via a channel webhook (needs Manage Webhooks)
+- [x] **Phase 1d (`/remindly`):** private nudges with sources; Add / Add all / Not useful / Copy / Edit buttons; one-click "Post" as the user via a channel webhook (Copy instead when Manage Webhooks is off)
 - [ ] **V0.5 (Slack):** Bolt app, Block Kit modal, live Real-time Search, Add + Send as user, dashboard
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch
 - [ ] **Later:** GitHub source, Slack Marketplace, Microsoft Teams, Outlook, Telegram, WhatsApp

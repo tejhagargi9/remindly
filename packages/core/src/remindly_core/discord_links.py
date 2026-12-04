@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from urllib.parse import urlencode
 
-# View Channels + Send Messages + Read Message History. Nothing else: Remindly
-# replies through interactions and only needs to read the channels it's allowed.
-# ("Manage Webhooks" is added later, only if "Post via Remindly" is switched on.)
-BOT_PERMISSIONS = (1 << 10) | (1 << 11) | (1 << 16)
+# View Channels + Send Messages + Read Message History, plus Manage Webhooks so
+# /remindly can post the checked message for the user in one click (as their
+# name and avatar). Admins can untick Manage Webhooks on the invite screen:
+# the Post button then just doesn't appear.
+BOT_PERMISSIONS = (1 << 10) | (1 << 11) | (1 << 16) | (1 << 29)
 
 BOT_SCOPES = ("bot", "applications.commands")
 

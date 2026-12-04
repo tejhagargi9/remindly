@@ -14,7 +14,7 @@ def test_invite_url_asks_for_minimal_permissions() -> None:
     assert q["client_id"] == ["123"]
     assert q["scope"] == ["bot applications.commands"]
     # View Channels + Send Messages + Read Message History, nothing else.
-    assert q["permissions"] == ["68608"] and BOT_PERMISSIONS == 68608
+    assert q["permissions"] == ["536939520"] and BOT_PERMISSIONS == 536939520
     assert "guild_id" not in q
 
 

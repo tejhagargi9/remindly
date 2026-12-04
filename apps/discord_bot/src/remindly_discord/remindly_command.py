@@ -92,7 +92,7 @@ def _quote(text: str, limit: int = 1500) -> str:
     return "\n".join(f"> {line}" if line else ">" for line in text.splitlines())
 
 
-def render(state: DraftState) -> discord.Embed:
+def render(state: DraftState, *, can_post: bool = True) -> discord.Embed:
     result = state.result
     text = state.final_text()
     if result.status == "nudged":
@@ -114,7 +114,7 @@ def render(state: DraftState) -> discord.Embed:
             status = " · added"
         elif i in state.not_useful:
             status = " · marked not useful"
-        sources = "\n".join(f"↳ {source_line(e)}" for e in nudge.evidence[:2])
+        sources = "\n".join(f"Source: {source_line(e)}" for e in nudge.evidence[:2])
         embed.add_field(
             name=f"{i + 1}. {KIND_LABELS.get(nudge.kind, 'Check')}{status}",
             value=f"{nudge.text}\n{sources}"[:1024],
@@ -122,8 +122,13 @@ def render(state: DraftState) -> discord.Embed:
         )
     if len(text) > MAX_DRAFT:
         embed.set_footer(text=f"Too long to post: {len(text)}/{MAX_DRAFT} characters.")
+    elif not state.posted and not can_post:
+        embed.set_footer(
+            text="Tip: give Remindly the Manage Webhooks permission and you can post "
+            "in one click instead of copying."
+        )
     elif result.status == "nudged" and not state.posted:
-        embed.set_footer(text="Only you can see this. Nothing is posted until you choose to.")
+        embed.set_footer(text="Only you can see this. Nothing is posted until you press Post.")
     return embed
 
 
@@ -215,10 +220,6 @@ class NudgeView(discord.ui.View):
                     row=1,
                 )
             )
-        if len(state.insertable) > 1:
-            self.add_item(_Button("add_all", label="Add all", row=2))
-        self.add_item(_Button("copy", label="Copy", row=2))
-        self.add_item(_Button("edit", label="Edit", row=2))
         if self.can_post:
             self.add_item(
                 _Button(
@@ -229,6 +230,11 @@ class NudgeView(discord.ui.View):
                     row=2,
                 )
             )
+        if len(state.insertable) > 1:
+            self.add_item(_Button("add_all", label="Add all", row=2))
+        self.add_item(_Button("edit", label="Edit", row=2))
+        if not self.can_post:
+            self.add_item(_Button("copy", label="Copy", row=2))
 
     async def _feedback(self, index: int, action: FeedbackAction) -> None:
         try:
@@ -238,7 +244,9 @@ class NudgeView(discord.ui.View):
 
     async def _redraw(self, interaction: discord.Interaction) -> None:
         self.build()
-        await interaction.response.edit_message(embed=render(self.state), view=self)
+        await interaction.response.edit_message(
+            embed=render(self.state, can_post=self.can_post), view=self
+        )
 
     async def handle(
         self, interaction: discord.Interaction, action: str, index: int | None
@@ -422,8 +430,11 @@ async def check_and_reply(
         return
 
     state = DraftState(draft=draft, result=result)
-    view = NudgeView(bot, state, attachment=attachment, can_post=can_post_in(channel, guild.me))
-    await interaction.followup.send(embed=render(state), view=view, ephemeral=True)
+    can_post = can_post_in(channel, guild.me)
+    view = NudgeView(bot, state, attachment=attachment, can_post=can_post)
+    await interaction.followup.send(
+        embed=render(state, can_post=can_post), view=view, ephemeral=True
+    )
 
 
 def register(bot: RemindlyBot) -> None:

@@ -40,7 +40,7 @@ SUPERSEDABLE = {
     FactKind.PROMISE,
     FactKind.PULL_REQUEST,
 }
-SUPERSEDE_MAX_DISTANCE = 0.25  # cosine distance; 0 = identical meaning
+SUPERSEDE_MAX_DISTANCE = 0.20  # cosine distance (Voyage): same topic ~0.05, unrelated ~0.3
 SUPERSEDE_CANDIDATES = 5
 
 
@@ -152,8 +152,10 @@ async def process_thread(
     """Extract, store, embed and supersede facts for one conversation."""
     async with sessionmaker() as session:
         thread = await session.get(Thread, thread_id)
-        if thread is None or not thread.needs_extraction:
+        if thread is None:
             return ThreadResult(0, 0, skipped=True)
+        workspace_id = thread.workspace_id
+        already_extracted = not thread.needs_extraction
         messages = list(
             (
                 await session.execute(
@@ -162,7 +164,11 @@ async def process_thread(
             ).scalars()
         )
         seen_last_message_at = thread.last_message_at
-        workspace_id = thread.workspace_id
+
+    if already_extracted:
+        # A retry may still need to finish embedding (no session held meanwhile).
+        done = await finish_facts(sessionmaker, settings, workspace_id, thread_id)
+        return ThreadResult(done.facts, done.superseded, skipped=True)
 
     if not messages:
         async with session_scope(sessionmaker) as session:
@@ -207,14 +213,50 @@ async def process_thread(
             .where(Thread.id == thread_id, Thread.last_message_at <= seen_last_message_at)
             .values(needs_extraction=False, extracted_at=datetime.now(seen_last_message_at.tzinfo))
         )
-        fact_rows = [(f.id, f.kind, f.statement) for f in new_facts]
+        extracted_count = len(new_facts)
 
-    if not fact_rows:
+    done = await finish_facts(sessionmaker, settings, workspace_id, thread_id)
+    log.info(
+        "memory.thread_processed",
+        thread_id=str(thread_id),
+        facts=extracted_count,
+        superseded=done.superseded,
+    )
+    return ThreadResult(extracted_count, done.superseded)
+
+
+async def finish_facts(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    workspace_id: uuid.UUID,
+    thread_id: uuid.UUID,
+) -> ThreadResult:
+    """Embed the conversation's facts that have no embedding yet, superseding
+    older facts first. A fact's embedding is saved only after its supersede
+    check, so a failure part-way (e.g. a rate limit) is finished by the retry
+    without extracting again."""
+    async with sessionmaker() as session:
+        rows = (
+            await session.execute(
+                select(Fact.id, Fact.kind, Fact.statement)
+                .outerjoin(FactEmbedding, FactEmbedding.fact_id == Fact.id)
+                .where(Fact.thread_id == thread_id, FactEmbedding.fact_id.is_(None))
+                .order_by(Fact.created_at)
+            )
+        ).all()
+    if not rows:
         return ThreadResult(0, 0)
 
-    vectors = await llm.embed(settings, [statement for _, _, statement in fact_rows])
-    async with session_scope(sessionmaker) as session:
-        for (fact_id, _, _), vector in zip(fact_rows, vectors, strict=True):
+    vectors = await llm.embed(settings, [statement for _, _, statement in rows], "document")
+    superseded = 0
+    for (fact_id, kind, statement), vector in zip(rows, vectors, strict=True):
+        if kind in SUPERSEDABLE:
+            superseded += await supersede(
+                sessionmaker, settings, workspace_id, thread_id, fact_id, statement, vector
+            )
+        async with session_scope(sessionmaker) as session:
+            if await session.get(Fact, fact_id) is None:
+                continue  # re-extracted or deleted meanwhile
             session.add(
                 FactEmbedding(
                     fact_id=fact_id,
@@ -223,21 +265,7 @@ async def process_thread(
                     embedding=vector,
                 )
             )
-
-    superseded = 0
-    for (fact_id, kind, statement), vector in zip(fact_rows, vectors, strict=True):
-        if kind in SUPERSEDABLE:
-            superseded += await supersede(
-                sessionmaker, settings, workspace_id, thread_id, fact_id, statement, vector
-            )
-
-    log.info(
-        "memory.thread_processed",
-        thread_id=str(thread_id),
-        facts=len(fact_rows),
-        superseded=superseded,
-    )
-    return ThreadResult(len(fact_rows), superseded)
+    return ThreadResult(len(rows), superseded)
 
 
 async def supersede(

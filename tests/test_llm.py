@@ -52,13 +52,12 @@ async def test_embed_checks_dimensions(settings: Settings, monkeypatch: pytest.M
         return SimpleNamespace(data=[{"embedding": [0.0] * 8}])
 
     monkeypatch.setattr(litellm, "aembedding", fake_aembedding)
-    settings.embedding_model = "voyage/voyage-3.5-lite"
-    with pytest.raises(llm.LLMError, match="expected 384"):
+    with pytest.raises(llm.LLMError, match="expected 1024"):
         await llm.embed(settings, ["hello"])
 
 
 async def test_embed_rejects_mismatched_setting(settings: Settings) -> None:
-    settings.embedding_dimensions = 1024
+    settings.embedding_dimensions = 384
     with pytest.raises(llm.LLMError, match="needs a migration"):
         await llm.embed(settings, ["hello"])
 
@@ -118,3 +117,32 @@ async def test_token_budget_waits_when_the_minute_is_spent(
     assert slept == []
     await budget.acquire(300)  # would be 1200: waits until the first call ages out
     assert slept and sum(slept) >= 49
+
+
+async def test_embed_tells_voyage_what_the_text_is(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def fake_aembedding(**kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return SimpleNamespace(data=[{"embedding": [0.0] * 1024}])
+
+    monkeypatch.setattr(litellm, "aembedding", fake_aembedding)
+    await llm.embed(settings, ["launch moved"], "query")
+    assert (seen["model"], seen["input_type"], seen["dimensions"]) == (
+        "voyage/voyage-3.5-lite",
+        "query",
+        1024,
+    )
+
+
+async def test_embedding_rate_limits_are_retryable(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def limited(**kwargs: Any) -> Any:
+        raise litellm.exceptions.RateLimitError("3 RPM", llm_provider="voyage", model="x")
+
+    monkeypatch.setattr(litellm, "aembedding", limited)
+    with pytest.raises(llm.LLMRateLimited):
+        await llm.embed(settings, ["x"])

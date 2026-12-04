@@ -68,7 +68,7 @@ The Python services are one [uv](https://docs.astral.sh/uv/) workspace (root `py
 
 ## Local setup
 
-**You need:** Docker, [uv](https://docs.astral.sh/uv/) (it installs Python 3.12+ for you), a free [Groq](https://console.groq.com) API key (`GROQ_API_KEY`), a test Discord server, and a free test Slack workspace. `make` is optional: each Makefile target is a single command you can run directly.
+**You need:** Docker, [uv](https://docs.astral.sh/uv/) (it installs Python 3.12+ for you), a free [Groq](https://console.groq.com) API key (`GROQ_API_KEY`) and a [Voyage](https://dashboard.voyageai.com) key (`VOYAGE_API_KEY`), a test Discord server, and a free test Slack workspace. `make` is optional: each Makefile target is a single command you can run directly.
 
 ```bash
 git clone https://github.com/<you>/remindly.git && cd remindly
@@ -142,7 +142,7 @@ make migration m="add foo"   # new Alembic migration from model changes
 
 CI (`.github/workflows/backend.yml`) runs lint, migrations and all tests against Postgres + Redis on every push and pull request.
 
-The memory pipeline works like this: the bot stores messages from allowed channels → the worker groups them into conversations → once a conversation has been quiet for `EXTRACTION_QUIET_SECONDS`, the model extracts facts (each linked to the message that proves it) → facts are embedded locally and checked against older ones, which are marked superseded when replaced. Edits and deletes re-run extraction for that conversation. Calls are paced under `LLM_TOKENS_PER_MINUTE` for Groq's free tier. Local embeddings run in the Docker worker; on Windows outside Docker they need the Microsoft Visual C++ runtime.
+The memory pipeline works like this: the bot stores messages from allowed channels → the worker groups them into conversations → once a conversation has been quiet for `EXTRACTION_QUIET_SECONDS`, the model extracts facts (each linked to the message that proves it) → facts are embedded with Voyage and checked against older ones, which are marked superseded when replaced. Edits and deletes re-run extraction for that conversation. Calls are paced under `LLM_TOKENS_PER_MINUTE` for Groq's free tier. If an embedding call is rate limited (Voyage's free tier without a payment method allows about 3 requests a minute), the retry finishes the embedding without extracting again.
 
 Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cost ≤ $0.002 per check.
 
@@ -150,7 +150,7 @@ Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cos
 
 - [x] **Phase 0 (foundation):** uv workspace, shared core, database schema + migrations, Docker stack, API/worker/bot skeletons, CI
 - [x] **Phase 1a (Discord install):** install/uninstall tracking, `/remindly-setup` channel allow-list, install link
-- [x] **Phase 1b (Discord memory):** live message ingest + history backfill, conversation grouping, fact extraction (Groq `gpt-oss`), local embeddings (fastembed, no key), superseding outdated facts, secret redaction
+- [x] **Phase 1b (Discord memory):** live message ingest + history backfill, conversation grouping, fact extraction (Groq `gpt-oss`), Voyage embeddings (`voyage-3.5-lite`, 1024 dims), superseding outdated facts, secret redaction
 - [ ] **V0.1 (Discord):** check engine (1c), `/remindly` with nudges (1d)
 - [ ] **V0.5 (Slack):** Bolt app, Block Kit modal, live Real-time Search, Add + Send as user, dashboard
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch

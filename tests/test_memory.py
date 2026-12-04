@@ -136,7 +136,9 @@ class FakeModel:
         )
         return llm.Completion(json.dumps(body), "fake", 10, 10, None)
 
-    async def embed(self, settings: Settings, texts: list[str]) -> list[list[float]]:
+    async def embed(
+        self, settings: Settings, texts: list[str], input_type: str | None = None
+    ) -> list[list[float]]:
         # Facts about "launch" point the same way; everything else elsewhere.
         def vector(text: str) -> list[float]:
             v = [0.0] * EMBEDDING_DIMENSIONS
@@ -271,3 +273,29 @@ async def test_threads_already_extracted_are_skipped(
     await memory.process_thread(sessionmaker, settings, thread.id)
     result = await memory.process_thread(sessionmaker, settings, thread.id)
     assert result.skipped and model.calls == ["extract"]
+
+
+@pytest.mark.integration
+async def test_a_failed_embedding_is_finished_by_the_retry_without_reextracting(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    model: FakeModel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    [thread] = await _conversations(sessionmaker, [[("1", "PR 412 needs review", 0)]])
+    model.facts.append([fact("pull_request", "PR #412 needs review.")])
+
+    async def limited(*_: Any, **__: Any) -> Any:
+        raise llm.LLMRateLimited("3 RPM", retry_after=20)
+
+    monkeypatch.setattr(llm, "embed", limited)
+    with pytest.raises(llm.LLMRateLimited):
+        await memory.process_thread(sessionmaker, settings, thread.id)
+
+    monkeypatch.setattr(llm, "embed", model.embed)
+    result = await memory.process_thread(sessionmaker, settings, thread.id)
+
+    assert model.calls == ["extract"]  # the model was not asked again
+    assert result.skipped and result.facts == 1
+    async with sessionmaker() as session:
+        assert (await session.execute(select(FactEmbedding))).scalar_one() is not None

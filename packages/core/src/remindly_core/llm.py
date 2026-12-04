@@ -9,8 +9,7 @@ a time, because free tiers (Groq: 8,000 tokens/min) are easy to exceed. When
 the provider still says "slow down", `LLMRateLimited` carries how long to wait
 so the caller (an arq job) can retry later instead of failing.
 
-Embeddings with a `local/` model run on this machine with fastembed: free, no
-key, no network after the first model download.
+Embeddings use Voyage (voyage-3.5-lite) through LiteLLM.
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ import os
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 # Belt and braces: remindly_core/__init__.py already sets this (see there).
 os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
@@ -30,12 +29,7 @@ import litellm
 from remindly_core.config import Settings
 from remindly_core.models import EMBEDDING_DIMENSIONS
 
-if TYPE_CHECKING:
-    from fastembed import TextEmbedding
-
 Task = Literal["classify", "extract", "judge"]
-
-LOCAL_PREFIX = "local/"
 
 _callbacks_configured = False
 
@@ -202,24 +196,16 @@ async def complete(
     )
 
 
-_local_models: dict[str, TextEmbedding] = {}
+EmbedInput = Literal["document", "query"]
 
 
-def _local_model(name: str) -> TextEmbedding:
-    if name not in _local_models:
-        try:
-            from fastembed import TextEmbedding
-        except ImportError as exc:  # e.g. Windows without the Visual C++ runtime
-            raise LLMError(
-                f"Local embeddings need fastembed/onnxruntime, which failed to load: {exc}. "
-                "Run the worker in Docker, or install the Microsoft Visual C++ Redistributable."
-            ) from exc
-        _local_models[name] = TextEmbedding(name)
-    return _local_models[name]
+async def embed(
+    settings: Settings, texts: list[str], input_type: EmbedInput | None = None
+) -> list[list[float]]:
+    """Embed texts. `input_type` tells retrieval models (Voyage) whether these are
+    stored documents (facts) or search queries; it improves matching.
 
-
-async def embed(settings: Settings, texts: list[str]) -> list[list[float]]:
-    """Embed texts. Fails if the model's vectors don't fit the database column."""
+    Fails if the model's vectors don't fit the database column."""
     if not texts:
         return []
     if settings.embedding_dimensions != EMBEDDING_DIMENSIONS:
@@ -227,22 +213,22 @@ async def embed(settings: Settings, texts: list[str]) -> list[list[float]]:
             f"EMBEDDING_DIMENSIONS={settings.embedding_dimensions} but the database column "
             f"holds {EMBEDDING_DIMENSIONS}. Change both together (needs a migration)."
         )
+    configure_llm(settings)
     model = settings.embedding_model
-    if model.startswith(LOCAL_PREFIX):
-        name = model.removeprefix(LOCAL_PREFIX)
-        # fastembed is CPU-bound and synchronous: keep it off the event loop.
-        vectors = await asyncio.to_thread(
-            lambda: [v.tolist() for v in _local_model(name).embed(texts)]
+    extra: dict[str, Any] = {}
+    if input_type and model.startswith("voyage/"):
+        extra["input_type"] = input_type
+    try:
+        response = await litellm.aembedding(
+            model=model, input=texts, dimensions=settings.embedding_dimensions, **extra
         )
-    else:
-        configure_llm(settings)
-        try:
-            response = await litellm.aembedding(
-                model=model, input=texts, dimensions=settings.embedding_dimensions
-            )
-        except Exception as exc:
-            raise LLMError(f"Embedding call to {model} failed: {exc}") from exc
-        vectors = [item["embedding"] for item in response.data]
+    except litellm.exceptions.RateLimitError as exc:
+        raise LLMRateLimited(
+            f"Embedding call to {model} was rate limited", _retry_after(exc, 60)
+        ) from exc
+    except Exception as exc:
+        raise LLMError(f"Embedding call to {model} failed: {exc}") from exc
+    vectors = [item["embedding"] for item in response.data]
 
     bad = {len(v) for v in vectors} - {EMBEDDING_DIMENSIONS}
     if bad:

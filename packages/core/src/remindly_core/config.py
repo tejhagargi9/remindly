@@ -36,11 +36,9 @@ class Settings(BaseSettings):
     llm_classify_model: str = "groq/openai/gpt-oss-20b"
     llm_extract_model: str = "groq/openai/gpt-oss-120b"
     llm_judge_model: str = "groq/openai/gpt-oss-120b"
-    # "local/<model>" runs on our own machine with fastembed (free, no API key);
-    # anything else is a LiteLLM embedding model string.
-    embedding_model: str = "local/BAAI/bge-small-en-v1.5"
+    embedding_model: str = "voyage/voyage-3.5-lite"
     # Must match the vector column size in the database (see models.EMBEDDING_DIMENSIONS).
-    embedding_dimensions: int = 384
+    embedding_dimensions: int = 1024
     # Our own pacing, kept under the provider's limit (Groq free tier: 8,000/min).
     llm_tokens_per_minute: int = Field(default=7000, gt=0)
 

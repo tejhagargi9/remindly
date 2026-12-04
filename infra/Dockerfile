@@ -22,12 +22,6 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-workspace \
       --package remindly-api --package remindly-worker --package remindly-discord
 
-# The local embedding model (free, runs on CPU), baked in so start-up needs no download.
-ENV FASTEMBED_CACHE_PATH=/opt/fastembed
-ARG EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
-RUN python -c "from fastembed import TextEmbedding; TextEmbedding('${EMBEDDING_MODEL}')" \
-    && chmod -R a+rwX /opt/fastembed
-
 # Then the source.
 COPY packages/core packages/core
 COPY apps/api apps/api

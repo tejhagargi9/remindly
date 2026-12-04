@@ -15,7 +15,6 @@ dependencies = [
   "litellm>=1.55",
   "sentry-sdk>=2.19",
   "structlog>=24.4",
-  "fastembed>=0.5",
 ]
 
 [project.optional-dependencies]

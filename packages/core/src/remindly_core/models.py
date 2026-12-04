@@ -44,7 +44,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 # Fixed so the vector column can have an index. Changing it needs a migration
 # and re-embedding. Must match settings.embedding_dimensions.
-EMBEDDING_DIMENSIONS = 384
+EMBEDDING_DIMENSIONS = 1024
 
 # Predictable constraint names, so Alembic migrations are stable.
 NAMING_CONVENTION = {

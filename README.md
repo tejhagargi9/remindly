@@ -156,7 +156,7 @@ Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cos
 - [x] **Phase 1a (Discord install):** install/uninstall tracking, `/remindly-setup` channel allow-list, install link
 - [x] **Phase 1b (Discord memory):** live message ingest + history backfill, conversation grouping, fact extraction (Groq `gpt-oss`), Voyage embeddings (`voyage-3.5-lite`, 1024 dims), superseding outdated facts, secret redaction
 - [x] **Phase 1c (check engine):** skip casual → classify → entities → retrieve (vector + keyword + entity + channel, RRF, recency) → rule checklist → LLM judge with fallbacks → rank; `POST /internal/check`, nudge feedback, drafts never stored
-- [ ] **V0.1 (Discord):** `/remindly` with nudges (1d)
+- [x] **Phase 1d (`/remindly`):** private nudges with sources; Add / Add all / Not useful / Copy / Edit buttons; optional "Post" as the user via a channel webhook (needs Manage Webhooks)
 - [ ] **V0.5 (Slack):** Bolt app, Block Kit modal, live Real-time Search, Add + Send as user, dashboard
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch
 - [ ] **Later:** GitHub source, Slack Marketplace, Microsoft Teams, Outlook, Telegram, WhatsApp

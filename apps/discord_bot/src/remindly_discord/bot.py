@@ -30,7 +30,7 @@ from remindly_core.workspaces import (
     remove_workspace,
     upsert_channel,
 )
-from remindly_discord import setup_command
+from remindly_discord import remindly_command, setup_command
 from remindly_discord.channels import channel_info, is_readable_type, readable_channels
 from remindly_discord.ingest import Backfiller, parent_channel_id, store_page
 
@@ -55,11 +55,14 @@ class RemindlyBot(discord.Client):
         self.sessionmaker: async_sessionmaker[AsyncSession] = db.create_sessionmaker(self.engine)
         self.queue: ArqRedis
         self.backfiller = Backfiller(self)
+        # "Post via Remindly" webhooks, by channel id.
+        self.webhooks: dict[int, discord.Webhook] = {}
 
     async def setup_hook(self) -> None:
         await db.ping(self.engine)
         self.queue = await create_pool(RedisSettings.from_dsn(self.settings.redis_url))
         setup_command.register(self)
+        remindly_command.register(self)
         await self._sync_commands()
 
     async def _sync_commands(self) -> None:

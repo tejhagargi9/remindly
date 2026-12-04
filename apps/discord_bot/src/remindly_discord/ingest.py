@@ -72,6 +72,13 @@ async def store_page(
 ) -> tuple[uuid.UUID | None, int]:
     """Store messages for one allowed channel. Returns (channel id, newly stored)."""
     infos = [i for i in (message_info(m) for m in messages) if i is not None]
+    return await store_infos(bot, guild_id, channel_external_id, infos)
+
+
+async def store_infos(
+    bot: RemindlyBot, guild_id: int, channel_external_id: str, infos: list[MessageInfo]
+) -> tuple[uuid.UUID | None, int]:
+    """Store already-converted messages (e.g. one Remindly posted for a user)."""
     async with session_scope(bot.sessionmaker) as session:
         channel = await allowed_channel(
             session, Platform.DISCORD, str(guild_id), channel_external_id

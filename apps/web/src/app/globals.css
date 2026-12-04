@@ -2,20 +2,30 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
+/* The site is light only. shadcn components ship dark: styles; Tailwind's
+   default dark: variant follows the OS setting, so pin it to a .dark class the
+   site never sets. Visitors in OS dark mode still get the light site. */
+@custom-variant dark (&:is(.dark *));
+
+
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-inter-tight), ui-sans-serif, system-ui, sans-serif;
-  --font-serif: var(--font-instrument-serif), ui-serif, Georgia, serif;
-  --font-heading: var(--font-inter-tight), ui-sans-serif, system-ui, sans-serif;
-  --color-frost: var(--frost);
-  --color-ink: var(--ink);
-  --color-iris: var(--iris);
-  --color-lilac: var(--lilac);
-  --color-glacier: var(--glacier);
-  --color-slate: var(--slate);
-  --color-amber-note: var(--amber-note);
+  --font-sans: var(--font-poppins), ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-poppins), ui-sans-serif, system-ui, sans-serif;
+  /* Hero headline: thin sans + serif italic pairing. */
+  --font-hero-sans: var(--font-inter-tight), ui-sans-serif, system-ui, sans-serif;
+  --font-hero-serif: var(--font-instrument-serif), ui-serif, Georgia, serif;
+  /* Brand kit ("Caret r") colours; values in :root below. */
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-fg: var(--fg);
+  --color-subtle: var(--subtle);
+  --color-lime: var(--lime);
+  --color-lime-text: var(--lime-text);
+  --color-lime-bright: var(--lime-bright);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -55,47 +65,56 @@
 }
 
 :root {
-  /* Remindly palette: cool, frosted, light. */
-  --frost: #f5f6fb;
-  --ink: #15173a;
-  --iris: #4b4ded;
-  --lilac: #dcd6ff;
-  --glacier: #b4ecfa;
-  --slate: #595e7e;
-  --amber-note: #b45309;
+  color-scheme: light;
 
-  --background: var(--frost);
-  --foreground: var(--ink);
-  --card: #ffffff;
-  --card-foreground: var(--ink);
-  --popover: #ffffff;
-  --popover-foreground: var(--ink);
-  --primary: var(--ink);
-  --primary-foreground: #ffffff;
-  --secondary: #ffffff;
-  --secondary-foreground: var(--ink);
-  --muted: #eceef7;
-  --muted-foreground: var(--slate);
-  --accent: #eceefc;
-  --accent-foreground: var(--ink);
+  /* Remindly brand kit, light-page rules: white background, black text, black
+     icon tile, deep lime instead of lime (lime never sits on white; it only
+     appears on black, e.g. button text). Deep lime #5E8C00 is 4.0:1 on white,
+     so small accent text uses a darker step (--lime-text #406000: 5.2:1+ even
+     on lime-tinted chips); large text and icons keep the brand value. */
+  --canvas: #ffffff;    /* Page background */
+  --surface: #f4f4f5;   /* Cards and alternating sections */
+  --raised: #ebebec;    /* Inputs, chips, nested surfaces */
+  --fg: #0b0b0b;        /* Black: text, icon tile, primary buttons */
+  --subtle: #52525b;    /* Secondary text */
+  --lime: #5e8c00;      /* Deep lime: large accents, icons */
+  --lime-text: #406000; /* Accent for small text (links, chips) */
+  --lime-bright: #c6f432; /* Lime: only on black (button text, selection) */
+  --mark-r: #0b0b0b;    /* Brand mark (light-bg): black r */
+  --mark-dot: #5e8c00;  /* Brand mark (light-bg): deep lime dot */
+
+  --background: var(--canvas);
+  --foreground: var(--fg);
+  --card: var(--canvas);
+  --card-foreground: var(--fg);
+  --popover: var(--canvas);
+  --popover-foreground: var(--fg);
+  --primary: var(--fg);                /* Black buttons with lime text */
+  --primary-foreground: var(--lime-bright);
+  --secondary: var(--raised);
+  --secondary-foreground: var(--fg);
+  --muted: var(--raised);
+  --muted-foreground: var(--subtle);
+  --accent: var(--raised);
+  --accent-foreground: var(--fg);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: #dfe1ee;
-  --input: #dfe1ee;
-  --ring: var(--iris);
+  --border: #e4e4e7;
+  --input: #d4d4d8;
+  --ring: var(--lime);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
   --radius: 0.75rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --sidebar: var(--surface);
+  --sidebar-foreground: var(--fg);
+  --sidebar-primary: var(--fg);
+  --sidebar-primary-foreground: var(--lime-bright);
+  --sidebar-accent: var(--raised);
+  --sidebar-accent-foreground: var(--fg);
+  --sidebar-border: #e4e4e7;
+  --sidebar-ring: var(--lime);
 }
 
 
@@ -113,42 +132,21 @@
 
 @layer base {
   html {
-    scroll-behavior: smooth;
+    /* Smooth scrolling is handled by Lenis (components/site/smooth-scroll.tsx);
+       CSS scroll-behavior: smooth would fight it. */
     -webkit-text-size-adjust: 100%;
   }
   body {
-    font-feature-settings: "ss01", "cv11";
     text-rendering: optimizeLegibility;
   }
   ::selection {
-    background: var(--lilac);
-    color: var(--ink);
+    background: #c6f432;
+    color: #0b0b0b;
   }
   :focus-visible {
-    outline: 2px solid var(--iris);
+    outline: 2px solid var(--lime);
     outline-offset: 3px;
   }
-}
-
-/* Aurora mist behind the hero: a light translation of the reference image. */
-.aurora {
-  position: absolute;
-  inset: -20% -10% auto -10%;
-  height: 140%;
-  pointer-events: none;
-  filter: blur(60px) saturate(1.1);
-  background:
-    radial-gradient(38% 42% at 18% 30%, #c3e9ff 0%, transparent 70%),
-    radial-gradient(34% 40% at 52% 18%, #d8d0ff 0%, transparent 72%),
-    radial-gradient(30% 36% at 82% 38%, #b9c3ff 0%, transparent 70%),
-    radial-gradient(40% 30% at 62% 62%, #e9e3ff 0%, transparent 70%),
-    radial-gradient(26% 30% at 8% 70%, #c9f3fb 0%, transparent 70%);
-  animation: aurora-drift 26s ease-in-out infinite alternate;
-}
-
-@keyframes aurora-drift {
-  from { transform: translate3d(0, 0, 0) scale(1); }
-  to { transform: translate3d(-3%, 2%, 0) scale(1.06); }
 }
 
 .nudge-in {
@@ -161,24 +159,23 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
-  .aurora, .nudge-in { animation: none; }
+  .nudge-in { animation: none; }
 }
 
 /* Long-form pages: privacy, terms, security. */
 .legal {
-  color: color-mix(in oklab, var(--ink) 86%, transparent);
+  color: color-mix(in oklab, var(--fg) 82%, transparent);
   font-size: 1.0625rem;
-  line-height: 1.7;
+  line-height: 1.75;
 }
 .legal > * + * { margin-top: 1.1em; }
 .legal h2 {
   margin-top: 3rem;
-  font-size: 1.6rem;
-  font-weight: 400;
+  font-size: 1.5rem;
+  font-weight: 600;
   letter-spacing: -0.02em;
-  line-height: 1.2;
-  color: var(--ink);
+  line-height: 1.25;
+  color: var(--fg);
   scroll-margin-top: 2rem;
 }
 .legal > h2:first-child { margin-top: 0; }
@@ -186,13 +183,13 @@
   margin-top: 2rem;
   font-size: 1.1rem;
   font-weight: 600;
-  color: var(--ink);
+  color: var(--fg);
 }
 .legal ul { list-style: disc; padding-left: 1.25rem; }
 .legal ul > li + li { margin-top: 0.4em; }
-.legal li::marker { color: var(--iris); }
-.legal a { color: var(--iris); text-decoration: underline; text-underline-offset: 3px; }
-.legal strong { font-weight: 600; color: var(--ink); }
+.legal li::marker { color: var(--lime); }
+.legal a { color: var(--lime-text); text-decoration: underline; text-underline-offset: 3px; }
+.legal strong { font-weight: 600; color: var(--fg); }
 .legal table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
 .legal th, .legal td { text-align: left; vertical-align: top; padding: 0.75rem 1rem 0.75rem 0; border-bottom: 1px solid var(--border); }
-.legal th { font-weight: 600; color: var(--ink); }
+.legal th { font-weight: 600; color: var(--fg); }

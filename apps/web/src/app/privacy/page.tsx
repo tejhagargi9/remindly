@@ -1,11 +1,14 @@
 import type { Metadata } from "next";
 import { LegalPage } from "@/components/site/legal-page";
+import { pageMetadata } from "@/lib/seo";
 import { site } from "@/lib/site";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
   title: "Privacy policy",
-  description: "What Remindly collects from Discord and Slack, how it is used, and how to delete it.",
-};
+  path: "/privacy",
+  description:
+    "Remindly privacy policy: what the Slack and Discord app collects, how AI processes it, how long it is kept, and how to delete your data.",
+});
 
 const toc = [
   { id: "who-we-are", label: "Who we are" },
@@ -24,6 +27,7 @@ const toc = [
 export default function PrivacyPage() {
   return (
     <LegalPage
+      path="/privacy"
       title="Privacy policy"
       toc={toc}
       intro={

@@ -18,9 +18,9 @@ export function InstallButtons({
     <div className={cn("flex flex-wrap items-center gap-3", className)}>
       <a
         href={site.install.discord}
-        className={cn(buttonVariants({ variant: "default" }), sizing, "bg-ink hover:bg-iris")}
+        className={cn(buttonVariants({ variant: "default" }), sizing, "bg-primary text-primary-foreground hover:bg-primary/85")}
       >
-        <DiscordLogo color="#fff" aria-hidden className={logo} />
+        <DiscordLogo aria-hidden className={logo} />
         Add to Discord
       </a>
       <a
@@ -28,7 +28,7 @@ export function InstallButtons({
         className={cn(
           buttonVariants({ variant: "outline" }),
           sizing,
-          "border-ink/15 bg-white/70 backdrop-blur hover:bg-white",
+          "border-fg/15 bg-surface hover:bg-raised",
         )}
       >
         <SlackLogo aria-hidden className={logo} />

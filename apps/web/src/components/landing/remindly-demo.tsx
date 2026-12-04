@@ -93,8 +93,7 @@ export function RemindlyDemo() {
       if (started || window.scrollY <= 0) return;
       const r = card.getBoundingClientRect();
       const vh = window.innerHeight;
-      const whollyVisible =
-        r.height <= vh ? r.top >= 0 && r.bottom <= vh : r.top <= vh * 0.1; // taller than the screen
+      const whollyVisible = r.height <= vh ? r.top >= 0 && r.bottom <= vh : r.top <= vh * 0.1; // taller than the screen
       if (whollyVisible) {
         started = true;
         window.removeEventListener("scroll", tryStart);
@@ -177,9 +176,7 @@ export function RemindlyDemo() {
 
         for (const id of ALL_IDS) {
           await moveTo(id as Target);
-          await click(id as Target, () =>
-            setState((st) => ({ ...st, added: [...st.added, id] })),
-          );
+          await click(id as Target, () => setState((st) => ({ ...st, added: [...st.added, id] })));
           await sleep(750);
         }
 
@@ -213,22 +210,22 @@ export function RemindlyDemo() {
   return (
     <figure className="m-0">
       <figcaption className="sr-only">
-        Demo: someone types &ldquo;{DRAFT}&rdquo; and runs /remindly. Remindly privately points
-        out that the PR needs the orders DB migration before deploy, and that Amit asked for an
-        ETA, each with the message it came from. They add both and send.
+        Demo: someone types &ldquo;{DRAFT}&rdquo; and runs /remindly. Remindly privately points out
+        that the PR needs the orders DB migration before deploy, and that Amit asked for an ETA,
+        each with the message it came from. They add both and send.
       </figcaption>
       <div
         ref={cardRef}
         aria-hidden
-        className="pointer-events-none overflow-hidden rounded-[1.25rem] border border-white/70 bg-white/80 shadow-[0_30px_80px_-30px_rgba(40,44,120,0.35)] backdrop-blur-xl select-none"
+        className="pointer-events-none overflow-hidden rounded-[1.25rem] border border-border bg-canvas shadow-[0_30px_80px_-30px_rgba(11,11,11,0.18)] select-none"
       >
         {/* Channel bar */}
         <div className="flex items-center justify-between border-b border-border/70 px-5 py-3">
-          <div className="flex items-center gap-1.5 text-[0.95rem] font-medium text-ink">
-            <Hash className="size-4 text-slate" />
+          <div className="flex items-center gap-1.5 text-[0.95rem] font-medium text-fg">
+            <Hash className="size-4 text-subtle" />
             payments
           </div>
-          <span className="text-xs text-slate">Your team chat</span>
+          <span className="text-xs text-subtle">Your team chat</span>
         </div>
 
         <div ref={stageRef} className="relative grid px-5 pt-5 pb-5 sm:px-6">
@@ -256,7 +253,10 @@ function DemoBody({
 }) {
   const { phase, typed, added, pressed } = state;
   const message =
-    typed + NUDGES.filter((n) => added.includes(n.id)).map((n) => n.addText).join("");
+    typed +
+    NUDGES.filter((n) => added.includes(n.id))
+      .map((n) => n.addText)
+      .join("");
   const ref = (t: Target) => (setTarget ? setTarget(t) : undefined);
   const press = (t: Target) => pressed === t && "scale-[0.96] brightness-95";
 
@@ -279,21 +279,21 @@ function DemoBody({
       </ul>
 
       {phase === "sent" ? (
-        <p className="nudge-in flex items-center gap-2 rounded-xl bg-frost/70 px-4 py-3 text-sm text-slate">
-          <Check className="size-4 text-iris" />
+        <p className="nudge-in flex items-center gap-2 rounded-xl bg-raised px-4 py-3 text-sm text-subtle">
+          <Check className="size-4 text-lime" />
           Sent with the {added.length === 1 ? "addition" : `${added.length} additions`} you chose.
         </p>
       ) : (
         <>
           {/* Composer */}
-          <div className="rounded-xl border border-border bg-frost/70 px-4 py-3">
-            <p className="min-h-[1.625em] text-sm leading-relaxed text-ink">
-              <span className="mr-1.5 rounded-md bg-lilac/70 px-1.5 py-0.5 text-[0.8rem] font-medium text-iris">
+          <div className="rounded-xl border border-border bg-raised px-4 py-3">
+            <p className="min-h-[1.625em] text-sm leading-relaxed text-fg">
+              <span className="mr-1.5 rounded-md bg-lime/15 px-1.5 py-0.5 text-[0.8rem] font-medium text-lime-text">
                 /remindly
               </span>
               {message}
               {phase === "typing" && (
-                <span className="ml-px inline-block h-[1.05em] w-px translate-y-[0.15em] animate-pulse bg-ink" />
+                <span className="ml-px inline-block h-[1.05em] w-px translate-y-[0.15em] animate-pulse bg-lime" />
               )}
             </p>
           </div>
@@ -304,7 +304,7 @@ function DemoBody({
                 ref={ref("run")}
                 className={cn(
                   buttonVariants(),
-                  "h-9 rounded-full bg-ink px-4 transition-transform",
+                  "h-9 rounded-full bg-primary text-primary-foreground px-4 transition-transform",
                   phase === "typing" && "opacity-40",
                   press("run"),
                 )}
@@ -316,10 +316,10 @@ function DemoBody({
           )}
 
           {phase === "checking" && (
-            <p className="flex items-center gap-2 text-sm text-slate">
+            <p className="flex items-center gap-2 text-sm text-subtle">
               <span className="relative flex size-2">
-                <span className="absolute inline-flex size-full animate-ping rounded-full bg-iris/60" />
-                <span className="relative inline-flex size-2 rounded-full bg-iris" />
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-lime/60" />
+                <span className="relative inline-flex size-2 rounded-full bg-lime" />
               </span>
               Checking what your team said…
             </p>
@@ -327,7 +327,7 @@ function DemoBody({
 
           {phase === "results" && (
             <div className="space-y-3">
-              <p className="flex items-center gap-1.5 text-xs text-slate">
+              <p className="flex items-center gap-1.5 text-xs text-subtle">
                 <EyeOff className="size-3.5" />
                 Only you can see this
               </p>
@@ -337,16 +337,16 @@ function DemoBody({
                   return (
                     <li
                       key={n.id}
-                      className="nudge-in rounded-xl border border-border bg-white px-4 py-3"
+                      className="nudge-in rounded-xl border border-border bg-surface px-4 py-3"
                       style={{ animationDelay: `${i * 140}ms` }}
                     >
                       <div className="flex items-start gap-3">
-                        <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-note" />
+                        <TriangleAlert className="mt-0.5 size-4 shrink-0 text-lime" />
                         <div className="min-w-0 flex-1 space-y-1.5">
-                          <p className="text-sm font-medium text-ink">{n.text}</p>
-                          <blockquote className="border-l-2 border-lilac pl-3 text-[0.8rem] leading-relaxed text-slate">
+                          <p className="text-sm font-medium text-fg">{n.text}</p>
+                          <blockquote className="border-l-2 border-lime/40 pl-3 text-[0.8rem] leading-relaxed text-subtle">
                             “{n.source.quote}”
-                            <span className="mt-0.5 block text-[0.75rem] text-slate/80">
+                            <span className="mt-0.5 block text-[0.75rem] text-subtle">
                               {n.source.author} in #{n.source.channel}, {n.source.when}
                             </span>
                           </blockquote>
@@ -354,9 +354,12 @@ function DemoBody({
                         <span
                           ref={ref(n.id as Target)}
                           className={cn(
-                            buttonVariants({ variant: isAdded ? "secondary" : "outline", size: "sm" }),
+                            buttonVariants({
+                              variant: isAdded ? "secondary" : "outline",
+                              size: "sm",
+                            }),
                             "shrink-0 rounded-full px-3 transition-transform",
-                            isAdded && "border-iris/30 bg-lilac/50 text-iris",
+                            isAdded && "border-lime/30 bg-lime/15 text-lime-text",
                             press(n.id as Target),
                           )}
                         >
@@ -375,14 +378,19 @@ function DemoBody({
                 })}
               </ul>
               <div className="flex justify-end gap-2 pt-1">
-                <span className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "rounded-full px-3")}>
+                <span
+                  className={cn(
+                    buttonVariants({ variant: "ghost", size: "sm" }),
+                    "rounded-full px-3",
+                  )}
+                >
                   Cancel
                 </span>
                 <span
                   ref={ref("send")}
                   className={cn(
                     buttonVariants({ size: "sm" }),
-                    "rounded-full bg-ink px-4 transition-transform",
+                    "rounded-full bg-primary text-primary-foreground px-4 transition-transform",
                     press("send"),
                   )}
                 >
@@ -398,7 +406,17 @@ function DemoBody({
 }
 
 /** macOS-style arrow pointer that glides between targets. */
-function MacCursor({ x, y, visible, down }: { x: number; y: number; visible: boolean; down: boolean }) {
+function MacCursor({
+  x,
+  y,
+  visible,
+  down,
+}: {
+  x: number;
+  y: number;
+  visible: boolean;
+  down: boolean;
+}) {
   return (
     <div
       className="absolute top-0 left-0 z-10 transition-[transform,opacity] duration-[780ms] ease-[cubic-bezier(0.45,0.05,0.2,1)]"
@@ -435,7 +453,7 @@ function ChatLine({
   children: React.ReactNode;
 }) {
   return (
-    <li className={cn(faded && "opacity-60")}>
+    <li className={cn(faded && "[&_p:last-child]:text-fg/65")}>
       <ChatBody author={author} time={time}>
         {children}
       </ChatBody>
@@ -454,15 +472,15 @@ function ChatBody({
 }) {
   return (
     <div className="flex gap-3">
-      <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-glacier to-lilac text-[0.7rem] font-semibold text-ink/80">
+      <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-raised text-[0.7rem] font-semibold text-fg/80">
         {author[0]}
       </span>
       <div className="min-w-0">
         <p className="text-[0.8rem]">
-          <span className="font-semibold text-ink">{author}</span>
-          <span className="ml-2 text-slate">{time}</span>
+          <span className="font-semibold text-fg">{author}</span>
+          <span className="ml-2 text-subtle">{time}</span>
         </p>
-        <p className="leading-relaxed text-ink">{children}</p>
+        <p className="leading-relaxed text-fg">{children}</p>
       </div>
     </div>
   );

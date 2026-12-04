@@ -5,6 +5,11 @@
 export const site = {
   name: "Remindly",
   tagline: "Catch what you forgot before you hit send.",
+  /** Home page <title>: brand + main keywords, under 60 characters. */
+  defaultTitle: "Remindly: AI check before you send in Slack & Discord",
+  /** Home page meta description: under 160 characters. */
+  description:
+    "Run /remindly before you post in Slack or Discord. It catches what your message is missing, like an unanswered question or a changed decision, with proof.",
   url: "https://remindly.space",
   dashboardUrl: "https://app.remindly.space",
   contactEmail: "tejhagargi9@gmail.com",

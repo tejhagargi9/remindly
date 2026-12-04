@@ -8,8 +8,13 @@ isn't reachable.
 
 from __future__ import annotations
 
-import asyncio
 import os
+
+# Before anything imports LiteLLM (test modules may import it directly):
+# stop it loading the developer's real .env into the test environment.
+os.environ["LITELLM_MODE"] = "PRODUCTION"
+
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 
 import pytest

@@ -7,10 +7,11 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from remindly_core import __version__, db, redis_client
 from remindly_core.config import Settings, get_settings
+from remindly_core.discord_links import invite_url
 from remindly_core.observability import configure_observability, get_logger
 
 log = get_logger(__name__)
@@ -68,6 +69,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=200 if ok else 503,
             content={"status": "ok" if ok else "degraded", "checks": checks},
         )
+
+    @app.get("/install/discord", tags=["install"], response_model=None)
+    async def install_discord() -> RedirectResponse | JSONResponse:
+        """Sends the admin to Discord's "Add to server" page.
+
+        The website's "Add to Discord" button points here, so the permissions
+        Remindly asks for are defined in one place (remindly_core.discord_links).
+        """
+        if not settings.discord_client_id:
+            return JSONResponse(
+                status_code=503,
+                content={"error": "Discord install isn't configured (DISCORD_CLIENT_ID)."},
+            )
+        return RedirectResponse(invite_url(settings.discord_client_id), status_code=307)
 
     return app
 

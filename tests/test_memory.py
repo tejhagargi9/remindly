@@ -299,3 +299,26 @@ async def test_a_failed_embedding_is_finished_by_the_retry_without_reextracting(
     assert result.skipped and result.facts == 1
     async with sessionmaker() as session:
         assert (await session.execute(select(FactEmbedding))).scalar_one() is not None
+
+
+@pytest.mark.integration
+async def test_superseding_works_when_the_newer_conversation_is_processed_first(
+    sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, model: FakeModel
+) -> None:
+    """Backfill and retries don't process conversations in time order."""
+    old, new = await _conversations(
+        sessionmaker,
+        [[("1", "launch is on Thursday", 0)], [("2", "launch moved to Friday", 5)]],
+    )
+    model.facts.append([fact("decision", "Launch moved to Dec 11.")])
+    await memory.process_thread(sessionmaker, settings, new.id)  # newer first
+    model.facts.append([fact("decision", "Launch is on Dec 10.")])
+    model.replaces.append([0])  # judge: the newer fact replaces this one
+
+    result = await memory.process_thread(sessionmaker, settings, old.id)
+
+    assert result.superseded == 1
+    async with sessionmaker() as session:
+        facts = {f.statement: f for f in (await session.execute(select(Fact))).scalars()}
+    assert facts["Launch is on Dec 10."].superseded_by_id == facts["Launch moved to Dec 11."].id
+    assert facts["Launch moved to Dec 11."].superseded_by_id is None

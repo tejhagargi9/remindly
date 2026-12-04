@@ -277,16 +277,23 @@ async def supersede(
     statement: str,
     vector: list[float],
 ) -> int:
-    """Mark older facts that this one replaces. Returns how many were marked."""
+    """Link this fact with similar facts from other conversations:
+
+    - older facts it replaces are marked superseded by it;
+    - a newer fact that replaces it marks it superseded. Conversations aren't
+      always processed in time order (backfill, retries), so the newer one may
+      have been stored first.
+
+    Returns how many facts were marked."""
     async with sessionmaker() as session:
-        new_sent_at = (
+        sent_at = (
             await session.execute(
                 select(Message.sent_at)
                 .join(Fact, Fact.source_message_id == Message.id)
                 .where(Fact.id == fact_id)
             )
         ).scalar_one_or_none()
-        if new_sent_at is None:
+        if sent_at is None:
             return 0
         distance = FactEmbedding.embedding.cosine_distance(vector)
         rows = (
@@ -298,19 +305,43 @@ async def supersede(
                     FactEmbedding.workspace_id == workspace_id,
                     Fact.thread_id.is_distinct_from(thread_id),
                     Fact.superseded_by_id.is_(None),
-                    Message.sent_at < new_sent_at,
+                    Message.sent_at != sent_at,
                     distance <= SUPERSEDE_MAX_DISTANCE,
                 )
                 .order_by(distance)
-                .limit(SUPERSEDE_CANDIDATES)
+                .limit(SUPERSEDE_CANDIDATES * 2)
             )
         ).all()
-    if not rows:
-        return 0
+    older = [(i, t, at) for i, t, at in rows if at < sent_at][:SUPERSEDE_CANDIDATES]
+    newer = sorted((r for r in rows if r[2] > sent_at), key=lambda r: r[2])
 
-    older = "\n".join(
-        f"[{i}] ({sent_at:%Y-%m-%d}) {text}" for i, (_, text, sent_at) in enumerate(rows)
-    )
+    marked = 0
+    if older:
+        replaced = await _judge(settings, statement, sent_at, [(t, at) for _, t, at in older])
+        ids = [older[i][0] for i in replaced if 0 <= i < len(older)]
+        if ids:
+            async with session_scope(sessionmaker) as session:
+                await session.execute(
+                    update(Fact).where(Fact.id.in_(ids)).values(superseded_by_id=fact_id)
+                )
+            marked += len(ids)
+
+    for newer_id, newer_text, newer_at in newer[:SUPERSEDE_CANDIDATES]:
+        if 0 in await _judge(settings, newer_text, newer_at, [(statement, sent_at)]):
+            async with session_scope(sessionmaker) as session:
+                await session.execute(
+                    update(Fact).where(Fact.id == fact_id).values(superseded_by_id=newer_id)
+                )
+            marked += 1
+            break  # superseded once is enough
+    return marked
+
+
+async def _judge(
+    settings: Settings, statement: str, sent_at: datetime, older: list[tuple[str, datetime]]
+) -> set[int]:
+    """Ask the judge model which of `older` the statement replaces (by index)."""
+    listed = "\n".join(f"[{i}] ({at:%Y-%m-%d %H:%M}) {text}" for i, (text, at) in enumerate(older))
     completion = await llm.complete(
         settings,
         "judge",
@@ -319,7 +350,8 @@ async def supersede(
             {
                 "role": "user",
                 "content": (
-                    f"NEW ({new_sent_at:%Y-%m-%d}): {redact(statement)}\n\nOLDER:\n{redact(older)}"
+                    f"NEW ({sent_at:%Y-%m-%d %H:%M}): {redact(statement)}\n\n"
+                    f"OLDER:\n{redact(listed)}"
                 ),
             },
         ],
@@ -329,14 +361,7 @@ async def supersede(
         metadata={"prompt_version": supersede_prompt.VERSION},
     )
     try:
-        replaces = {int(i) for i in json.loads(completion.text).get("replaces", [])}
+        return {int(i) for i in json.loads(completion.text).get("replaces", [])}
     except (json.JSONDecodeError, TypeError, ValueError, AttributeError):
-        log.warning("memory.supersede_bad_json", fact_id=str(fact_id))
-        return 0
-    ids = [rows[i][0] for i in replaces if 0 <= i < len(rows)]
-    if ids:
-        async with session_scope(sessionmaker) as session:
-            await session.execute(
-                update(Fact).where(Fact.id.in_(ids)).values(superseded_by_id=fact_id)
-            )
-    return len(ids)
+        log.warning("memory.supersede_bad_json", statement=statement[:80])
+        return set()

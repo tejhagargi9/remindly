@@ -12,8 +12,14 @@ Notes for Claude models (current defaults):
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any, Literal
+
+# LiteLLM's default "DEV" mode loads ./.env into os.environ on import, which
+# leaks every secret into the process environment. Settings reads .env instead,
+# and configure_llm() passes only the provider keys LiteLLM needs.
+os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
 
 import litellm
 
@@ -45,9 +51,14 @@ def configure_llm(settings: Settings) -> None:
         return
     _callbacks_configured = True
     litellm.drop_params = False  # fail loudly on unsupported params instead of silently dropping
+    for env_name, value in (
+        ("GROQ_API_KEY", settings.groq_api_key),
+        ("ANTHROPIC_API_KEY", settings.anthropic_api_key),
+        ("VOYAGE_API_KEY", settings.voyage_api_key),
+    ):
+        if value is not None:
+            os.environ.setdefault(env_name, value.get_secret_value())
     if settings.langfuse_enabled:
-        import os
-
         assert settings.langfuse_secret_key is not None
         os.environ.setdefault("LANGFUSE_PUBLIC_KEY", settings.langfuse_public_key or "")
         os.environ.setdefault(

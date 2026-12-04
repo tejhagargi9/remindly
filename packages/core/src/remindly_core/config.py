@@ -17,7 +17,13 @@ Environment = Literal["development", "test", "production"]
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        # `KEY=` with nothing after it means "not set", not an empty secret.
+        env_ignore_empty=True,
+    )
 
     environment: Environment = "development"
     log_level: str = "INFO"
@@ -34,6 +40,11 @@ class Settings(BaseSettings):
     # Must match the vector column size in the database (see models.EMBEDDING_DIMENSIONS).
     embedding_dimensions: int = 1024
 
+    # Provider API keys, handed to LiteLLM explicitly (see llm.configure_llm).
+    groq_api_key: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
+    voyage_api_key: SecretStr | None = None
+
     # Check engine
     check_confidence_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
 
@@ -41,6 +52,9 @@ class Settings(BaseSettings):
     discord_bot_token: SecretStr | None = None
     discord_client_id: str | None = None
     discord_client_secret: SecretStr | None = None
+    # Register slash commands in this one server instantly (development only).
+    # Without it they are registered globally.
+    discord_dev_guild_id: str | None = None
 
     # Slack
     slack_client_id: str | None = None

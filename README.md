@@ -97,10 +97,19 @@ The landing site is separate: `cd apps/web && npm install && npm run dev`.
 
 ### Discord app
 
-1. In the [Discord Developer Portal](https://discord.com/developers/applications), click **New Application**, then **Bot**, and copy the token to `DISCORD_BOT_TOKEN`.
-2. Turn on **Message Content Intent**.
-3. Under OAuth2, select the scopes `bot` and `applications.commands`. Give it these permissions: View Channels, Read Message History, Send Messages (plus Manage Webhooks only if you turn on "Post via Remindly").
-4. Invite it to your test server and run `/remindly message: PR #412 is up for review`.
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), click **New Application**.
+   - Copy the **Application ID** to `DISCORD_CLIENT_ID`.
+   - Under **OAuth2**, copy the **Client Secret** to `DISCORD_CLIENT_SECRET`.
+2. Under **Bot**, click **Reset Token** and copy the token to `DISCORD_BOT_TOKEN`. Then turn on **Message Content Intent** on the same page.
+3. Optional but handy in development: put your test server's ID in `DISCORD_DEV_GUILD_ID` so slash commands show up instantly. Without it they register globally. (Turn on Developer Mode in Discord, then right-click the server and choose **Copy Server ID**.)
+4. Start the bot with `uv run python -m remindly_discord`, or with Docker using `--profile discord`.
+5. Add it to your server. Open the link from `uv run python -m remindly_discord invite`, or `http://localhost:8000/install/discord` if the API is running. Remindly asks only for View Channels, Send Messages and Read Message History.
+6. In the server, run **`/remindly-setup`**. It needs the Manage Server permission. Pick the channels Remindly may read; it reads nothing until you do.
+
+**What Remindly does with servers and channels:**
+- A new server or channel is recorded but **not read** until an admin allows it.
+- Taking a channel off the list deletes what Remindly stored from it.
+- Removing Remindly from a server deletes everything stored for that server, even if the bot was offline at the time; it catches up when it restarts.
 
 ### Slack app
 
@@ -138,6 +147,7 @@ Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cos
 ## Roadmap
 
 - [x] **Phase 0 (foundation):** uv workspace, shared core, database schema + migrations, Docker stack, API/worker/bot skeletons, CI
+- [x] **Phase 1a (Discord install):** install/uninstall tracking, `/remindly-setup` channel allow-list, install link
 - [ ] **V0.1 (Discord):** ingest + backfill, memory pipeline, check engine, `/remindly` with nudges
 - [ ] **V0.5 (Slack):** Bolt app, Block Kit modal, live Real-time Search, Add + Send as user, dashboard
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch

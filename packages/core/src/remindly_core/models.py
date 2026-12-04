@@ -7,13 +7,17 @@ Shape of the data:
      ├─ Channel         admin allow-list: Remindly only reads allowed channels
      │   ├─ Message     Discord only (Slack is searched live and never stored)
      │   └─ Thread      a conversation grouped from messages
-     └─ Fact            something worth remembering (decision, promise, PR, …),
-         └─ FactEmbedding   vector for retrieval (pgvector)
+     ├─ Fact            something worth remembering (decision, promise, PR, …),
+     │   └─ FactEmbedding   vector for retrieval (pgvector)
+     └─ Check           one /remindly run (the draft itself is never stored)
+         └─ Nudge       what Remindly suggested, with its evidence
+             └─ Feedback    added / dismissed / not useful
 
 Privacy rules the schema enforces:
 - Deleting a message deletes the facts that came from it (ON DELETE CASCADE),
   so "deleted on Discord" means "deleted from memory".
 - Deleting a workspace deletes everything under it (the dashboard "wipe all").
+- Drafts are never stored: a check keeps only a keyed hash of the draft.
 """
 
 from __future__ import annotations
@@ -95,6 +99,21 @@ class FactKind(enum.StrEnum):
     PULL_REQUEST = "pull_request"
     DEADLINE = "deadline"
     OTHER = "other"
+
+
+class NudgeKind(enum.StrEnum):
+    MISSING_CONTEXT = "missing_context"  # something the team said that the draft leaves out
+    CONFLICT = "conflict"  # the draft contradicts something current
+    OPEN_QUESTION = "open_question"  # someone asked about this and is waiting
+    PROMISE = "promise"  # a commitment related to the draft
+    CHECKLIST = "checklist"  # a field this kind of message usually needs
+
+
+class FeedbackAction(enum.StrEnum):
+    ADDED = "added"
+    DISMISSED = "dismissed"
+    NOT_USEFUL = "not_useful"
+    USEFUL = "useful"
 
 
 def _pg_enum(cls: type[enum.StrEnum], name: str) -> Enum:
@@ -281,16 +300,82 @@ class FactEmbedding(Base):
     fact: Mapped[Fact] = relationship(back_populates="embedding")
 
 
+class Check(Base):
+    """One /remindly run. The draft is NOT stored: only a keyed hash of it."""
+
+    __tablename__ = "checks"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), index=True
+    )
+    user_external_id: Mapped[str] = mapped_column(String(64))
+    channel_external_id: Mapped[str | None] = mapped_column(String(64))
+    draft_hash: Mapped[str] = mapped_column(String(64))
+    # "skipped" (casual), "complete" (nothing missing) or "nudged".
+    status: Mapped[str] = mapped_column(String(20))
+    message_type: Mapped[str] = mapped_column(String(40))
+    latency_ms: Mapped[int] = mapped_column()
+    input_tokens: Mapped[int] = mapped_column(default=0, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(default=0, server_default="0")
+    cost_usd: Mapped[float | None] = mapped_column(Float)
+    prompt_version: Mapped[str | None] = mapped_column(String(50))
+    created_at: Mapped[datetime] = _created_at()
+
+    nudges: Mapped[list[Nudge]] = relationship(
+        back_populates="check", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class Nudge(Base):
+    """A suggestion shown to the user, with the evidence (fact ids, permalinks)."""
+
+    __tablename__ = "nudges"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    check_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("checks.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[NudgeKind] = mapped_column(_pg_enum(NudgeKind, "nudge_kind"))
+    text: Mapped[str] = mapped_column(Text)
+    insert_text: Mapped[str | None] = mapped_column(Text)
+    # [{"fact_id": ..., "permalink": ...}] or [{"checklist": "pr_link"}]
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    confidence: Mapped[float] = mapped_column(Float)
+    created_at: Mapped[datetime] = _created_at()
+
+    check: Mapped[Check] = relationship(back_populates="nudges")
+
+
+class Feedback(Base):
+    """What the user did with a nudge. Used to quiet kinds a user keeps dismissing."""
+
+    __tablename__ = "feedback"
+    __table_args__ = (UniqueConstraint("nudge_id", "action"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    nudge_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("nudges.id", ondelete="CASCADE"), index=True
+    )
+    action: Mapped[FeedbackAction] = mapped_column(_pg_enum(FeedbackAction, "feedback_action"))
+    created_at: Mapped[datetime] = _created_at()
+
+
 __all__ = [
     "EMBEDDING_DIMENSIONS",
     "Base",
     "Channel",
+    "Check",
     "Fact",
     "FactEmbedding",
     "FactKind",
+    "Feedback",
+    "FeedbackAction",
     "Install",
     "InstallStatus",
     "Message",
+    "Nudge",
+    "NudgeKind",
     "Platform",
     "Thread",
     "Workspace",

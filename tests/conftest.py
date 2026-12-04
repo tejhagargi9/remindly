@@ -41,9 +41,9 @@ def _fresh_llm_budget() -> Iterator[None]:
     """Each test starts with an unspent LLM token budget (no real waiting)."""
     from remindly_core import llm
 
-    llm._budget = None
+    llm._budgets.clear()
     yield
-    llm._budget = None
+    llm._budgets.clear()
 
 
 @pytest.fixture

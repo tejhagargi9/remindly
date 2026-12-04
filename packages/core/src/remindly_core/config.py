@@ -58,6 +58,15 @@ class Settings(BaseSettings):
 
     # Check engine
     check_confidence_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
+    check_max_nudges: int = Field(default=3, ge=1)
+    # Facts shown to the judge per check.
+    check_max_evidence: int = Field(default=8, ge=1)
+    # Same team + channel + draft within this window reuses the result.
+    check_cache_seconds: int = Field(default=600, ge=0)
+    # A check is interactive: give up on the LLM (and fall back) rather than make
+    # the user wait.
+    check_llm_max_wait_seconds: float = Field(default=4.0, ge=0)
+    check_llm_timeout_seconds: float = Field(default=8.0, gt=0)
 
     # Discord
     discord_bot_token: SecretStr | None = None
@@ -76,6 +85,8 @@ class Settings(BaseSettings):
     # Security
     token_encryption_key: SecretStr | None = None
     jwt_secret: SecretStr | None = None
+    # Shared secret for /internal/* (called by the Discord bot and Slack handlers).
+    internal_api_token: SecretStr | None = None
 
     # Public URLs
     public_api_url: str = "http://localhost:8000"
@@ -92,7 +103,7 @@ class Settings(BaseSettings):
         if self.environment == "production":
             missing = [
                 name
-                for name in ("token_encryption_key", "jwt_secret")
+                for name in ("token_encryption_key", "jwt_secret", "internal_api_token")
                 if getattr(self, name) is None
             ]
             if missing:

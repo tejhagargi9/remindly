@@ -4,8 +4,8 @@ Chat models go through LiteLLM, so the provider is a config change, not a code
 change. Each step of the pipeline has its own model setting (classify,
 extract, judge); call `complete()` with the task name.
 
-Calls are paced by a shared token budget (LLM_TOKENS_PER_MINUTE) and run one at
-a time, because free tiers (Groq: 8,000 tokens/min) are easy to exceed. When
+Calls are paced by a token budget per model (LLM_TOKENS_PER_MINUTE), because
+free tiers (Groq: 8,000 tokens/min per model) are easy to exceed. When
 the provider still says "slow down", `LLMRateLimited` carries how long to wait
 so the caller (an arq job) can retry later instead of failing.
 
@@ -56,43 +56,52 @@ class Completion:
 
 
 class TokenBudget:
-    """At most `per_minute` estimated tokens in any 60 s window, one call at a time."""
+    """At most `per_minute` estimated tokens in any 60 s window (one model)."""
 
     def __init__(self, per_minute: int) -> None:
         self.per_minute = per_minute
-        self._spent: deque[tuple[float, int]] = deque()
+        # [time, tokens] entries; lists so a call can correct its own entry.
+        self._spent: deque[list[float]] = deque()
         self._lock = asyncio.Lock()
 
-    def _used(self, now: float) -> int:
+    def _used(self, now: float) -> float:
         while self._spent and now - self._spent[0][0] >= 60:
             self._spent.popleft()
         return sum(tokens for _, tokens in self._spent)
 
-    async def acquire(self, tokens: int) -> None:
+    async def acquire(self, tokens: int, max_wait: float | None = None) -> list[float]:
+        """Reserve tokens, waiting for the window to free up. Raises LLMRateLimited
+        instead if that would take longer than `max_wait` seconds (interactive calls)."""
         tokens = min(tokens, self.per_minute)
+        waited = 0.0
         while True:
-            now = time.monotonic()
-            if self._used(now) + tokens <= self.per_minute:
-                self._spent.append((now, tokens))
-                return
-            await asyncio.sleep(max(0.05, 60 - (now - self._spent[0][0])))
+            async with self._lock:
+                now = time.monotonic()
+                if self._used(now) + tokens <= self.per_minute:
+                    entry = [now, float(tokens)]
+                    self._spent.append(entry)
+                    return entry
+                delay = max(0.05, 60 - (now - self._spent[0][0]))
+            if max_wait is not None and waited + delay > max_wait:
+                raise LLMRateLimited("Token budget for this minute is spent", delay)
+            await asyncio.sleep(delay)
+            waited += delay
 
-    def record(self, estimated: int, actual: int) -> None:
-        """Correct the last estimate once the real usage is known."""
-        if self._spent and actual > estimated:
-            when, _ = self._spent[-1]
-            self._spent[-1] = (when, min(actual, self.per_minute))
+    def record(self, entry: list[float], actual: int) -> None:
+        """Replace a reservation (an upper bound) with the real usage, so unused
+        output tokens are available to the next call straight away."""
+        entry[1] = float(min(actual, self.per_minute))
 
 
-_budget: TokenBudget | None = None
-_call_lock = asyncio.Lock()
+# Providers limit each model separately (Groq: per model), so one budget per model.
+_budgets: dict[str, TokenBudget] = {}
 
 
-def _get_budget(settings: Settings) -> TokenBudget:
-    global _budget
-    if _budget is None or _budget.per_minute != settings.llm_tokens_per_minute:
-        _budget = TokenBudget(settings.llm_tokens_per_minute)
-    return _budget
+def _get_budget(settings: Settings, model: str) -> TokenBudget:
+    budget = _budgets.get(model)
+    if budget is None or budget.per_minute != settings.llm_tokens_per_minute:
+        budget = _budgets[model] = TokenBudget(settings.llm_tokens_per_minute)
+    return budget
 
 
 def estimate_tokens(text: str) -> int:
@@ -149,38 +158,43 @@ async def complete(
     *,
     max_tokens: int = 16000,
     metadata: dict[str, Any] | None = None,
+    model: str | None = None,
+    max_wait: float | None = None,
+    request_timeout: float | None = None,
     **kwargs: Any,
 ) -> Completion:
     """Run one chat completion for `task`. Extra kwargs pass straight to LiteLLM
-    (e.g. `response_format` for strict JSON, `reasoning_effort`)."""
-    configure_llm(settings)
-    model = model_for(settings, task)
-    estimated = estimate_tokens("".join(str(m.get("content", "")) for m in messages)) + max_tokens
-    budget = _get_budget(settings)
+    (e.g. `response_format` for strict JSON, `reasoning_effort`).
 
-    async with _call_lock:
-        await budget.acquire(estimated)
-        try:
-            response = await litellm.acompletion(
-                model=model,
-                messages=messages,
-                max_tokens=max_tokens,
-                metadata={"task": task, **(metadata or {})},
-                **kwargs,
-            )
-        except litellm.exceptions.RateLimitError as exc:
-            raise LLMRateLimited(
-                f"{task} call to {model} was rate limited", _retry_after(exc)
-            ) from exc
-        except Exception as exc:
-            raise LLMError(f"{task} call to {model} failed: {exc}") from exc
+    `model` overrides the task's configured model (e.g. a fallback). `max_wait`
+    caps how long to wait for the token budget; `request_timeout` caps the request.
+    Both are for interactive calls; background jobs leave them unset."""
+    configure_llm(settings)
+    model = model or model_for(settings, task)
+    estimated = estimate_tokens("".join(str(m.get("content", "")) for m in messages)) + max_tokens
+    budget = _get_budget(settings, model)
+
+    entry = await budget.acquire(estimated, max_wait=max_wait)
+    try:
+        response = await litellm.acompletion(
+            model=model,
+            messages=messages,
+            max_tokens=max_tokens,
+            metadata={"task": task, **(metadata or {})},
+            **({"timeout": request_timeout} if request_timeout else {}),
+            **kwargs,
+        )
+    except litellm.exceptions.RateLimitError as exc:
+        raise LLMRateLimited(f"{task} call to {model} was rate limited", _retry_after(exc)) from exc
+    except Exception as exc:
+        raise LLMError(f"{task} call to {model} failed: {exc}") from exc
 
     choice = response.choices[0]
     text = choice.message.content or ""
     usage = getattr(response, "usage", None)
     input_tokens = getattr(usage, "prompt_tokens", 0) or 0
     output_tokens = getattr(usage, "completion_tokens", 0) or 0
-    budget.record(estimated, input_tokens + output_tokens)
+    budget.record(entry, input_tokens + output_tokens)
     if getattr(choice, "finish_reason", None) == "length":
         raise LLMError(f"{task} call to {model} ran out of tokens (max_tokens={max_tokens})")
     try:

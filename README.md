@@ -130,6 +130,10 @@ The landing site is separate: `cd apps/web && npm install && npm run dev`.
 | `TOKEN_ENCRYPTION_KEY`, `JWT_SECRET` | Security |
 | `PUBLIC_API_URL`, `PUBLIC_APP_URL` | `https://api.remindly.space`, `https://app.remindly.space` |
 | `CHECK_CONFIDENCE_THRESHOLD` | Minimum confidence to show a nudge (default `0.6`) |
+| `CHECK_MAX_NUDGES` | Most nudges shown per check (default `3`) |
+| `CHECK_CACHE_SECONDS` | Same draft in the same channel reuses the result for this long (default `600`) |
+| `CHECK_LLM_MAX_WAIT_SECONDS` | Longest a check waits for the LLM rate budget before falling back (default `4`) |
+| `INTERNAL_API_TOKEN` | Shared secret for `/internal/*`; required in production |
 
 ## Development
 
@@ -151,7 +155,8 @@ Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cos
 - [x] **Phase 0 (foundation):** uv workspace, shared core, database schema + migrations, Docker stack, API/worker/bot skeletons, CI
 - [x] **Phase 1a (Discord install):** install/uninstall tracking, `/remindly-setup` channel allow-list, install link
 - [x] **Phase 1b (Discord memory):** live message ingest + history backfill, conversation grouping, fact extraction (Groq `gpt-oss`), Voyage embeddings (`voyage-3.5-lite`, 1024 dims), superseding outdated facts, secret redaction
-- [ ] **V0.1 (Discord):** check engine (1c), `/remindly` with nudges (1d)
+- [x] **Phase 1c (check engine):** skip casual → classify → entities → retrieve (vector + keyword + entity + channel, RRF, recency) → rule checklist → LLM judge with fallbacks → rank; `POST /internal/check`, nudge feedback, drafts never stored
+- [ ] **V0.1 (Discord):** `/remindly` with nudges (1d)
 - [ ] **V0.5 (Slack):** Bolt app, Block Kit modal, live Real-time Search, Add + Send as user, dashboard
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch
 - [ ] **Later:** GitHub source, Slack Marketplace, Microsoft Teams, Outlook, Telegram, WhatsApp

@@ -24,8 +24,8 @@ const steps = [
 
 const catches = [
   {
-    nudge: "The staging deploy needs a heads-up in #ops first.",
-    source: "Decided by Lena in #ops, 2 Sep",
+    nudge: "Release posts here always include a rollback plan. Yours doesn't.",
+    source: "Asked for in 9 of the last 10 releases in #deploys",
   },
   {
     nudge: "The launch date moved to the 18th. Your message still says the 11th.",
@@ -76,7 +76,7 @@ export default function Home() {
           <section className="mx-auto max-w-6xl px-5 pt-10 pb-24 sm:px-8 sm:pt-16 lg:pb-32">
             <h1 className="text-ink">
               <span className="block font-sans text-[clamp(2.6rem,7.4vw,6.4rem)] leading-[0.95] font-light tracking-[-0.035em]">
-                Remember what matters
+                Catch what you forgot
               </span>
               <span className="mt-1 block pl-[8vw] font-serif text-[clamp(2.9rem,8.6vw,7.4rem)] leading-[0.95] tracking-[-0.02em] italic sm:pl-[14vw]">
                 before you hit send.
@@ -86,9 +86,10 @@ export default function Home() {
             <div className="mt-14 grid items-start gap-12 lg:mt-20 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-16">
               <div className="space-y-8 lg:pt-6">
                 <p className="max-w-md text-lg leading-relaxed text-ink/80 sm:text-xl">
-                  Remindly is an AI teammate for Discord and Slack. It remembers what your team
-                  said: PRs, decisions, promises and open questions. Before you post, it tells you
-                  what you&apos;re missing.
+                  Run /remindly before you post in Discord or Slack. It flags what your message is
+                  missing: the question you didn&apos;t answer, the detail your team always asks for,
+                  the decision that changed. It can do this because it remembers your team&apos;s
+                  conversations.
                 </p>
                 <InstallButtons />
                 <p className="text-sm text-slate">

@@ -1,0 +1,66 @@
+# uv workspace for Remindly's Python services. The website (apps/web) is a
+# separate Node project and is not part of this workspace.
+[project]
+name = "remindly"
+version = "0.0.0"
+requires-python = ">=3.12"
+description = "Remindly backend workspace (dev tooling only)"
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/core", "apps/api", "apps/worker", "apps/discord_bot"]
+
+[tool.uv.sources]
+remindly-core = { workspace = true }
+remindly-api = { workspace = true }
+remindly-worker = { workspace = true }
+remindly-discord = { workspace = true }
+
+[dependency-groups]
+dev = [
+  "remindly-core",
+  "remindly-api",
+  "remindly-worker",
+  "remindly-discord",
+  "pytest>=8.3",
+  "pytest-asyncio>=0.25",
+  "httpx>=0.28",
+  "asgi-lifespan>=2.1",
+  "ruff>=0.8",
+  "mypy>=1.13",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["packages/core/src", "apps/api/src", "apps/worker/src", "apps/discord_bot/src", "tests"]
+extend-exclude = ["apps/web"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF"]
+ignore = ["S101"]  # assert is fine in tests
+
+[tool.ruff.lint.per-file-ignores]
+"infra/migrations/**" = ["E501"]
+"tests/**" = ["S105", "S106"]  # fake secrets in tests
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+mypy_path = ["packages/core/src", "apps/api/src", "apps/worker/src", "apps/discord_bot/src"]
+explicit_package_bases = true
+exclude = ["apps/web/", "infra/migrations/"]
+
+[[tool.mypy.overrides]]
+module = ["arq.*", "litellm.*", "pgvector.*", "discord.*", "langfuse.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+markers = ["integration: needs Postgres and Redis running (docker compose)"]

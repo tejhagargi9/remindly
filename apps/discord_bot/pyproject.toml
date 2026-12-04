@@ -3,7 +3,7 @@ name = "remindly-discord"
 version = "0.1.0"
 description = "Remindly Discord bot. Message ingest and the /remindly command"
 requires-python = ">=3.12"
-dependencies = ["remindly-core", "discord.py>=2.4"]
+dependencies = ["remindly-core", "discord.py>=2.4", "arq>=0.26"]
 
 [tool.uv.sources]
 remindly-core = { workspace = true }

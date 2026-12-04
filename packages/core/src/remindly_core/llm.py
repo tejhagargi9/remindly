@@ -1,18 +1,23 @@
-"""LLM access through LiteLLM, so the provider is a config change, not a code change.
+"""LLM and embedding access.
 
-Each step of the check engine has its own model setting (classify, extract,
-judge) because they have different quality and cost needs. Call `complete()`
-with the task name rather than a model string.
+Chat models go through LiteLLM, so the provider is a config change, not a code
+change. Each step of the pipeline has its own model setting (classify,
+extract, judge); call `complete()` with the task name.
 
-Notes for Claude models (current defaults):
-- Don't send `temperature`/`top_p`: newer Claude models reject them.
-- Thinking is always on for Claude Opus 5.5; control depth with effort, not by
-  disabling thinking.
+Calls are paced by a shared token budget (LLM_TOKENS_PER_MINUTE) and run one at
+a time, because free tiers (Groq: 8,000 tokens/min) are easy to exceed. When
+the provider still says "slow down", `LLMRateLimited` carries how long to wait
+so the caller (an arq job) can retry later instead of failing.
+
+Embeddings use Voyage (voyage-3.5-lite) through LiteLLM.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
+import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -33,6 +38,14 @@ class LLMError(Exception):
     """An LLM or embedding call failed or returned something unusable."""
 
 
+class LLMRateLimited(LLMError):
+    """The provider asked us to slow down. Retry after `retry_after` seconds."""
+
+    def __init__(self, message: str, retry_after: float) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 @dataclass(frozen=True)
 class Completion:
     text: str
@@ -42,8 +55,53 @@ class Completion:
     cost_usd: float | None
 
 
+class TokenBudget:
+    """At most `per_minute` estimated tokens in any 60 s window, one call at a time."""
+
+    def __init__(self, per_minute: int) -> None:
+        self.per_minute = per_minute
+        self._spent: deque[tuple[float, int]] = deque()
+        self._lock = asyncio.Lock()
+
+    def _used(self, now: float) -> int:
+        while self._spent and now - self._spent[0][0] >= 60:
+            self._spent.popleft()
+        return sum(tokens for _, tokens in self._spent)
+
+    async def acquire(self, tokens: int) -> None:
+        tokens = min(tokens, self.per_minute)
+        while True:
+            now = time.monotonic()
+            if self._used(now) + tokens <= self.per_minute:
+                self._spent.append((now, tokens))
+                return
+            await asyncio.sleep(max(0.05, 60 - (now - self._spent[0][0])))
+
+    def record(self, estimated: int, actual: int) -> None:
+        """Correct the last estimate once the real usage is known."""
+        if self._spent and actual > estimated:
+            when, _ = self._spent[-1]
+            self._spent[-1] = (when, min(actual, self.per_minute))
+
+
+_budget: TokenBudget | None = None
+_call_lock = asyncio.Lock()
+
+
+def _get_budget(settings: Settings) -> TokenBudget:
+    global _budget
+    if _budget is None or _budget.per_minute != settings.llm_tokens_per_minute:
+        _budget = TokenBudget(settings.llm_tokens_per_minute)
+    return _budget
+
+
+def estimate_tokens(text: str) -> int:
+    """Rough token count (about 3.5 characters per token for English chat)."""
+    return int(len(text) / 3.5) + 1
+
+
 def configure_llm(settings: Settings) -> None:
-    """One-time LiteLLM setup: tracing to Langfuse when it's configured."""
+    """One-time LiteLLM setup: provider keys and Langfuse tracing."""
     global _callbacks_configured
     if _callbacks_configured:
         return
@@ -75,6 +133,15 @@ def model_for(settings: Settings, task: Task) -> str:
     }[task]
 
 
+def _retry_after(exc: Exception, default: float = 30.0) -> float:
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None) or {}
+    try:
+        return max(1.0, float(headers.get("retry-after", default)))
+    except (TypeError, ValueError):
+        return default
+
+
 async def complete(
     settings: Settings,
     task: Task,
@@ -84,23 +151,38 @@ async def complete(
     metadata: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> Completion:
-    """Run one chat completion for `task`. Extra kwargs pass straight to LiteLLM."""
+    """Run one chat completion for `task`. Extra kwargs pass straight to LiteLLM
+    (e.g. `response_format` for strict JSON, `reasoning_effort`)."""
     configure_llm(settings)
     model = model_for(settings, task)
-    try:
-        response = await litellm.acompletion(
-            model=model,
-            messages=messages,
-            max_tokens=max_tokens,
-            metadata={"task": task, **(metadata or {})},
-            **kwargs,
-        )
-    except Exception as exc:
-        raise LLMError(f"{task} call to {model} failed: {exc}") from exc
+    estimated = estimate_tokens("".join(str(m.get("content", "")) for m in messages)) + max_tokens
+    budget = _get_budget(settings)
+
+    async with _call_lock:
+        await budget.acquire(estimated)
+        try:
+            response = await litellm.acompletion(
+                model=model,
+                messages=messages,
+                max_tokens=max_tokens,
+                metadata={"task": task, **(metadata or {})},
+                **kwargs,
+            )
+        except litellm.exceptions.RateLimitError as exc:
+            raise LLMRateLimited(
+                f"{task} call to {model} was rate limited", _retry_after(exc)
+            ) from exc
+        except Exception as exc:
+            raise LLMError(f"{task} call to {model} failed: {exc}") from exc
 
     choice = response.choices[0]
     text = choice.message.content or ""
     usage = getattr(response, "usage", None)
+    input_tokens = getattr(usage, "prompt_tokens", 0) or 0
+    output_tokens = getattr(usage, "completion_tokens", 0) or 0
+    budget.record(estimated, input_tokens + output_tokens)
+    if getattr(choice, "finish_reason", None) == "length":
+        raise LLMError(f"{task} call to {model} ran out of tokens (max_tokens={max_tokens})")
     try:
         cost: float | None = litellm.completion_cost(completion_response=response)
     except Exception:
@@ -108,14 +190,22 @@ async def complete(
     return Completion(
         text=text,
         model=response.model or model,
-        input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
-        output_tokens=getattr(usage, "completion_tokens", 0) or 0,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
         cost_usd=cost,
     )
 
 
-async def embed(settings: Settings, texts: list[str]) -> list[list[float]]:
-    """Embed texts. Fails if the model's vectors don't fit the database column."""
+EmbedInput = Literal["document", "query"]
+
+
+async def embed(
+    settings: Settings, texts: list[str], input_type: EmbedInput | None = None
+) -> list[list[float]]:
+    """Embed texts. `input_type` tells retrieval models (Voyage) whether these are
+    stored documents (facts) or search queries; it improves matching.
+
+    Fails if the model's vectors don't fit the database column."""
     if not texts:
         return []
     if settings.embedding_dimensions != EMBEDDING_DIMENSIONS:
@@ -124,16 +214,22 @@ async def embed(settings: Settings, texts: list[str]) -> list[list[float]]:
             f"holds {EMBEDDING_DIMENSIONS}. Change both together (needs a migration)."
         )
     configure_llm(settings)
+    model = settings.embedding_model
+    extra: dict[str, Any] = {}
+    if input_type and model.startswith("voyage/"):
+        extra["input_type"] = input_type
     try:
         response = await litellm.aembedding(
-            model=settings.embedding_model,
-            input=texts,
-            dimensions=settings.embedding_dimensions,
+            model=model, input=texts, dimensions=settings.embedding_dimensions, **extra
         )
+    except litellm.exceptions.RateLimitError as exc:
+        raise LLMRateLimited(
+            f"Embedding call to {model} was rate limited", _retry_after(exc, 60)
+        ) from exc
     except Exception as exc:
-        raise LLMError(f"Embedding call to {settings.embedding_model} failed: {exc}") from exc
+        raise LLMError(f"Embedding call to {model} failed: {exc}") from exc
+    vectors = [item["embedding"] for item in response.data]
 
-    vectors: list[list[float]] = [item["embedding"] for item in response.data]
     bad = {len(v) for v in vectors} - {EMBEDDING_DIMENSIONS}
     if bad:
         raise LLMError(

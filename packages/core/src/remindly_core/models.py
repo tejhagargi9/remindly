@@ -184,8 +184,9 @@ class Thread(Base):
     summary: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    # Set when new messages arrive, cleared once facts are extracted.
+    # Set when messages are added, edited or deleted; cleared once facts are extracted.
     needs_extraction: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    extracted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _updated_at()
 
@@ -208,6 +209,9 @@ class Message(Base):
         ForeignKey("threads.id", ondelete="SET NULL"), index=True
     )
     external_id: Mapped[str] = mapped_column(String(64))
+    # Set when the message is inside a platform thread (Discord thread or forum post).
+    # channel_id is then the thread's parent channel, the one on the allow-list.
+    platform_thread_id: Mapped[str | None] = mapped_column(String(64), index=True)
     reply_to_external_id: Mapped[str | None] = mapped_column(String(64))
     author_external_id: Mapped[str] = mapped_column(String(64))
     author_name: Mapped[str] = mapped_column(String(200))

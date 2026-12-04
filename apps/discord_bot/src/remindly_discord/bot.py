@@ -1,22 +1,30 @@
-"""The Remindly Discord bot: install tracking and admin setup (Phase 1a).
+"""The Remindly Discord bot: install tracking, admin setup and message ingest.
 
-Message ingest and /remindly come in later phases.
+The /remindly command comes in a later phase.
 """
 
 from __future__ import annotations
 
 import discord
+from arq import ArqRedis, create_pool
+from arq.connections import RedisSettings
 from discord import app_commands
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from remindly_core import db
+from remindly_core import db, jobs
 from remindly_core.config import Settings
 from remindly_core.db import session_scope
+from remindly_core.ingest import (
+    delete_messages,
+    delete_platform_thread,
+    edit_message,
+)
 from remindly_core.models import Platform
 from remindly_core.observability import get_logger
 from remindly_core.workspaces import (
     delete_channel,
     get_workspace,
+    list_channels,
     reconcile_workspaces,
     record_install,
     remove_workspace,
@@ -24,6 +32,7 @@ from remindly_core.workspaces import (
 )
 from remindly_discord import setup_command
 from remindly_discord.channels import channel_info, is_readable_type, readable_channels
+from remindly_discord.ingest import Backfiller, parent_channel_id, store_page
 
 log = get_logger(__name__)
 
@@ -31,7 +40,7 @@ log = get_logger(__name__)
 def build_intents() -> discord.Intents:
     intents = discord.Intents.none()
     intents.guilds = True  # servers and channels
-    intents.guild_messages = True  # message events (used from Phase 1b)
+    intents.guild_messages = True  # message create/edit/delete
     # Privileged: also switch it on in the Developer Portal (Bot > Message Content Intent).
     intents.message_content = True
     return intents
@@ -44,9 +53,12 @@ class RemindlyBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.engine: AsyncEngine = db.create_engine(settings)
         self.sessionmaker: async_sessionmaker[AsyncSession] = db.create_sessionmaker(self.engine)
+        self.queue: ArqRedis
+        self.backfiller = Backfiller(self)
 
     async def setup_hook(self) -> None:
         await db.ping(self.engine)
+        self.queue = await create_pool(RedisSettings.from_dsn(self.settings.redis_url))
         setup_command.register(self)
         await self._sync_commands()
 
@@ -63,6 +75,8 @@ class RemindlyBot(discord.Client):
 
     async def close(self) -> None:
         await super().close()
+        if hasattr(self, "queue"):
+            await self.queue.aclose()
         await self.engine.dispose()
 
     # --- Install lifecycle ---------------------------------------------------
@@ -82,6 +96,20 @@ class RemindlyBot(discord.Client):
                 session, Platform.DISCORD, [str(g.id) for g in self.guilds]
             )
         log.info("discord.ready", user=str(self.user), guilds=len(self.guilds), removed=removed)
+        await self.sync_allowed_channels()
+
+    async def sync_allowed_channels(self) -> None:
+        """Backfill new channels and fetch what was missed while offline."""
+        for guild in self.guilds:
+            async with self.sessionmaker() as session:
+                workspace = await get_workspace(session, Platform.DISCORD, str(guild.id))
+                if workspace is None:
+                    continue
+                allowed = [
+                    c.external_id for c in await list_channels(session, workspace) if c.is_allowed
+                ]
+            for channel_id in allowed:
+                self.backfiller.start(guild, channel_id)
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
         async with session_scope(self.sessionmaker) as session:
@@ -133,3 +161,59 @@ class RemindlyBot(discord.Client):
             workspace = await get_workspace(session, Platform.DISCORD, str(channel.guild.id))
             if workspace is not None:
                 await upsert_channel(session, workspace, channel_info(channel))
+
+    # --- Messages ------------------------------------------------------------
+
+    async def on_message(self, message: discord.Message) -> None:
+        if message.guild is None:
+            return
+        channel_id, stored = await store_page(
+            self, message.guild.id, str(parent_channel_id(message.channel)), [message]
+        )
+        if channel_id is not None and stored:
+            await jobs.enqueue_process_channel(self.queue, channel_id)
+
+    async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
+        if payload.guild_id is None or "content" not in payload.data:
+            return
+        message = payload.message
+        content = message.clean_content if message is not None else str(payload.data["content"])
+        edited_at = message.edited_at if message is not None else None
+        async with session_scope(self.sessionmaker) as session:
+            workspace = await get_workspace(session, Platform.DISCORD, str(payload.guild_id))
+            if workspace is None:
+                return
+            stored = await edit_message(
+                session, workspace, str(payload.message_id), content, edited_at
+            )
+            channel_id = stored.channel_id if stored is not None else None
+        if channel_id is not None:
+            await jobs.enqueue_process_channel(self.queue, channel_id)
+
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        await self._delete_messages(payload.guild_id, [str(payload.message_id)])
+
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        await self._delete_messages(payload.guild_id, [str(i) for i in payload.message_ids])
+
+    async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent) -> None:
+        async with session_scope(self.sessionmaker) as session:
+            workspace = await get_workspace(session, Platform.DISCORD, str(payload.guild_id))
+            if workspace is None:
+                return
+            deleted = await delete_platform_thread(session, workspace, str(payload.thread_id))
+        if deleted:
+            log.info(
+                "discord.thread_forgotten", thread_id=str(payload.thread_id), messages=len(deleted)
+            )
+
+    async def _delete_messages(self, guild_id: int | None, external_ids: list[str]) -> None:
+        if guild_id is None:
+            return
+        async with session_scope(self.sessionmaker) as session:
+            workspace = await get_workspace(session, Platform.DISCORD, str(guild_id))
+            if workspace is None:
+                return
+            deleted = await delete_messages(session, workspace, external_ids)
+        for channel_id in {m.channel_id for m in deleted}:
+            await jobs.enqueue_process_channel(self.queue, channel_id)

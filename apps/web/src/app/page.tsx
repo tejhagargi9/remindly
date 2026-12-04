@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { RemindlyDemo } from "@/components/landing/remindly-demo";
+import { DiscordLogo, SlackLogo } from "@/components/site/brand-icons";
 import { InstallButtons } from "@/components/site/install-buttons";
 import { SiteFooter } from "@/components/site/site-footer";
 import { SiteHeader } from "@/components/site/site-header";
@@ -177,6 +178,8 @@ export default function Home() {
           <div className="mt-16 grid gap-6 lg:grid-cols-2">
             <InstallPanel
               platform="Discord"
+              logo={(c) => <DiscordLogo aria-hidden className={c} />}
+              buttonLogo={(c) => <DiscordLogo color="#fff" aria-hidden className={c} />}
               href={site.install.discord}
               steps={[
                 "Click Add to Discord.",
@@ -187,6 +190,8 @@ export default function Home() {
             />
             <InstallPanel
               platform="Slack"
+              logo={(c) => <SlackLogo aria-hidden className={c} />}
+              buttonLogo={(c) => <SlackLogo aria-hidden className={c} />}
               href={site.install.slack}
               steps={[
                 "Click Add to Slack.",
@@ -255,18 +260,25 @@ export default function Home() {
 
 function InstallPanel({
   platform,
+  logo,
+  buttonLogo,
   href,
   steps,
   after,
 }: {
   platform: string;
+  logo: (className: string) => React.ReactNode;
+  buttonLogo: (className: string) => React.ReactNode;
   href: string;
   steps: string[];
   after: string;
 }) {
   return (
     <div className="flex flex-col rounded-2xl border border-border bg-frost/60 p-7 sm:p-9">
-      <h3 className="font-serif text-4xl text-ink italic">{platform}</h3>
+      <h3 className="flex items-center gap-3.5 font-serif text-4xl text-ink italic">
+        {logo("size-9 shrink-0")}
+        {platform}
+      </h3>
       <ol className="mt-8 flex-1 space-y-5">
         {steps.map((step, i) => (
           <li key={step} className="flex gap-4">
@@ -282,9 +294,10 @@ function InstallPanel({
         href={href}
         className={cn(
           buttonVariants({ variant: "default" }),
-          "mt-7 h-11 self-start rounded-full bg-ink px-5 text-[0.95rem] hover:bg-iris",
+          "mt-7 h-11 gap-2.5 self-start rounded-full bg-ink pr-5 pl-4 text-[0.95rem] hover:bg-iris",
         )}
       >
+        {buttonLogo("size-[1.15rem]")}
         Add to {platform}
       </a>
     </div>

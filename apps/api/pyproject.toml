@@ -1,0 +1,16 @@
+[project]
+name = "remindly-api"
+version = "0.1.0"
+description = "Remindly API (FastAPI). Health checks now, Slack and the check engine later"
+requires-python = ">=3.12"
+dependencies = ["remindly-core", "fastapi>=0.115", "uvicorn[standard]>=0.32"]
+
+[tool.uv.sources]
+remindly-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/remindly_api"]

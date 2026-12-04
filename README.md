@@ -52,33 +52,48 @@ FastAPI · Slack Bolt for Python · discord.py · arq + Redis · PostgreSQL 16 +
 
 ```
 apps/
-  api/            FastAPI, Slack Bolt app, check engine, dashboard API
-  worker/         backfill, threading, fact extraction, embeddings, supersede, checklist mining
-  discord_bot/    gateway ingest, /remindly command, modals, buttons
-  dashboard/      Next.js web app
-packages/prompts/ versioned prompts (classify, extract, judge)
+  web/            Next.js landing site (remindly.space), deployed on Vercel
+  api/            FastAPI: health checks now; Slack app, check engine, dashboard API later
+  worker/         arq jobs: backfill, threading, fact extraction, embeddings, supersede
+  discord_bot/    discord.py gateway: ingest and the /remindly command
+packages/
+  core/           shared: settings, database models, LLM client (LiteLLM), token crypto, logging
+  prompts/        versioned prompts (classify, extract, judge)
 evals/            golden datasets + Diffscore configs
-infra/            docker-compose, Dockerfiles, Alembic migrations
-slack-manifest.yml
+infra/            docker-compose, Dockerfile, Alembic migrations
+tests/            unit + integration tests for the Python services
 ```
+
+The Python services are one [uv](https://docs.astral.sh/uv/) workspace (root `pyproject.toml`, one `uv.lock`). The dashboard (`app.remindly.space`) will be a separate Next.js app.
 
 ## Local setup
 
-**You need:** Docker, Python 3.12, Node 20+, pnpm, one LLM API key, a test Discord server, and a free test Slack workspace.
+**You need:** Docker, [uv](https://docs.astral.sh/uv/) (it installs Python 3.12+ for you), one LLM API key, a test Discord server, and a free test Slack workspace. `make` is optional: each Makefile target is a single command you can run directly.
 
 ```bash
 git clone https://github.com/<you>/remindly.git && cd remindly
-cp .env.example .env
-docker compose -f infra/docker-compose.yml up -d        # Postgres (pgvector) + Redis
+cp .env.example .env                 # then fill in API keys as you need them
 
-cd apps/api && python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]" && alembic upgrade head
-uvicorn remindly_api.main:app --reload --port 8000     # API + Slack (Socket Mode)
+# Everything in Docker: Postgres (pgvector), Redis, migrations, API, worker
+docker compose -f infra/docker-compose.yml up -d --build          # = make up
+curl localhost:8000/ready            # {"status":"ok","checks":{"database":"ok","redis":"ok"}}
 
-cd ../worker && arq remindly_worker.WorkerSettings      # new terminal
-cd ../discord_bot && python -m remindly_discord          # new terminal
-cd ../dashboard && pnpm install && pnpm dev              # http://localhost:3000
+# Add the Discord bot once DISCORD_BOT_TOKEN is set
+docker compose -f infra/docker-compose.yml --profile discord up -d --build
 ```
+
+To run a service from your editor instead (faster reloads), start just the databases and use the workspace's virtualenv:
+
+```bash
+docker compose -f infra/docker-compose.yml up -d db redis         # = make deps
+uv sync                                                            # = make install
+uv run alembic -c infra/alembic.ini upgrade head                   # = make migrate
+uv run uvicorn remindly_api.main:app --reload --port 8000
+uv run arq remindly_worker.main.WorkerSettings                     # new terminal
+uv run python -m remindly_discord                                  # new terminal
+```
+
+The landing site is separate: `cd apps/web && npm install && npm run dev`.
 
 ### Discord app
 
@@ -110,15 +125,19 @@ cd ../dashboard && pnpm install && pnpm dev              # http://localhost:3000
 ## Development
 
 ```bash
-make test     # unit + integration (recorded LLM responses)
-make evals    # Diffscore regression suite
-make lint     # ruff, mypy, eslint, tsc
+make test        # unit + integration tests (integration needs `make deps`)
+make test-unit   # unit tests only, nothing needs to be running
+make lint        # ruff, format check, mypy, and model/migration drift check
+make migration m="add foo"   # new Alembic migration from model changes
 ```
+
+CI (`.github/workflows/backend.yml`) runs lint, migrations and all tests against Postgres + Redis on every push and pull request.
 
 Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cost ≤ $0.002 per check.
 
 ## Roadmap
 
+- [x] **Phase 0 (foundation):** uv workspace, shared core, database schema + migrations, Docker stack, API/worker/bot skeletons, CI
 - [ ] **V0.1 (Discord):** ingest + backfill, memory pipeline, check engine, `/remindly` with nudges
 - [ ] **V0.5 (Slack):** Bolt app, Block Kit modal, live Real-time Search, Add + Send as user, dashboard
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch

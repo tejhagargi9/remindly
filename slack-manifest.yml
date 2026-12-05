@@ -1,0 +1,69 @@
+# Remindly's Slack app, as a manifest you can paste at api.slack.com/apps
+# ("Create New App" > "From a manifest").
+#
+# Replace every https://api.remindly.space with your own HTTPS base URL. For
+# local development that is your tunnel's URL (see the README): Slack requires
+# HTTPS for the redirect URL, so http://localhost won't be accepted.
+#
+# The scopes here must match remindly_core.slack_links, and
+# tests/test_slack_links.py fails if they drift apart.
+_metadata:
+  major_version: 1
+  minor_version: 1
+
+display_information:
+  name: Remindly
+  description: Checks what you're about to send against what your team already said.
+  long_description: >-
+    Remindly is an AI teammate that remembers what your team said: decisions,
+    requirements, promises, pull requests and open questions. Run /remindly
+    before you post and it tells you what your message is missing, with a link
+    to the message it came from.
+
+
+    On Slack, nothing is stored. When you run a check, Remindly searches Slack
+    live with your own permissions, uses what it finds to check your draft, and
+    keeps none of it. It never asks to read your DMs.
+  background_color: "#5865F2"
+
+features:
+  bot_user:
+    display_name: Remindly
+    always_online: false
+  slash_commands:
+    - command: /remindly
+      description: Check your draft against what your team already said
+      usage_hint: "[your message]"
+      url: https://api.remindly.space/slack/events
+      should_escape: false
+
+oauth_config:
+  redirect_urls:
+    - https://api.remindly.space/slack/oauth_redirect
+  scopes:
+    # What the bot itself can do.
+    bot:
+      - commands
+      - chat:write
+    # What Remindly does as you, with your own visibility, when you run a check.
+    # No search:read.im or search:read.mpim: Remindly never reads your DMs.
+    user:
+      - chat:write
+      - search:read.public
+      - search:read.private
+      - search:read.users
+
+settings:
+  event_subscriptions:
+    request_url: https://api.remindly.space/slack/events
+    bot_events:
+      # So "remove app" really deletes everything stored for the workspace.
+      - app_uninstalled
+      # So a revoked token is forgotten rather than retried.
+      - tokens_revoked
+  interactivity:
+    is_enabled: true
+    request_url: https://api.remindly.space/slack/events
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

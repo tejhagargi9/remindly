@@ -1,5 +1,5 @@
-"""Remindly API: health checks, the Discord install link, and the check engine
-(/internal/*, called by the Discord bot and, later, the Slack app)."""
+"""Remindly API: health checks, the install links, the Slack app, and the check
+engine (/internal/*, called by the Discord bot and the Slack app)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
+from remindly_api import slack
 from remindly_core import __version__, db, redis_client
 from remindly_core.check import (
     CheckRequest,
@@ -25,6 +26,7 @@ from remindly_core.config import Settings, get_settings
 from remindly_core.discord_links import invite_url
 from remindly_core.models import FeedbackAction
 from remindly_core.observability import configure_observability, get_logger
+from remindly_core.slack_links import install_url as slack_install_url
 
 log = get_logger(__name__)
 
@@ -37,18 +39,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_observability(settings, service="api")
 
+    # Built here, not in lifespan: both connect lazily, and the Slack app needs
+    # them to exist before its routes can be registered.
+    engine = db.create_engine(settings)
+    sessionmaker = db.create_sessionmaker(engine)
+    redis = redis_client.create_redis(settings)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.settings = settings
-        app.state.engine = db.create_engine(settings)
-        app.state.sessionmaker = db.create_sessionmaker(app.state.engine)
-        app.state.redis = redis_client.create_redis(settings)
-        log.info("api.started", environment=settings.environment)
+        log.info(
+            "api.started",
+            environment=settings.environment,
+            slack_enabled=settings.slack_enabled,
+        )
         try:
             yield
         finally:
-            await app.state.redis.aclose()
-            await app.state.engine.dispose()
+            await redis.aclose()
+            await engine.dispose()
 
     app = FastAPI(
         title="Remindly API",
@@ -59,6 +67,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
         openapi_url=None if settings.environment == "production" else "/openapi.json",
     )
+    app.state.settings = settings
+    app.state.engine = engine
+    app.state.sessionmaker = sessionmaker
+    app.state.redis = redis
 
     @app.get("/health", tags=["health"])
     async def health() -> dict[str, str]:
@@ -100,6 +112,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 content={"error": "Discord install isn't configured (DISCORD_CLIENT_ID)."},
             )
         return RedirectResponse(invite_url(settings.discord_client_id), status_code=307)
+
+    @app.get("/install/slack", tags=["install"], response_model=None)
+    async def install_slack() -> RedirectResponse | JSONResponse:
+        """Sends the person into Slack's OAuth flow.
+
+        The same link installs Remindly for a workspace and connects an
+        individual member, so the website's "Add to Slack" button and the
+        "connect your account" prompt both point here.
+        """
+        if not settings.slack_enabled:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "Slack isn't configured.",
+                    "missing": settings.missing_slack_settings(),
+                },
+            )
+        return RedirectResponse(slack_install_url(settings.public_api_url), status_code=307)
+
+    if settings.slack_enabled:
+        app.include_router(
+            slack.create_router(slack.build_slack_app(settings, sessionmaker, redis))
+        )
+    else:
+        log.warning("api.slack_disabled", missing=settings.missing_slack_settings())
 
     async def internal_only(
         x_internal_token: Annotated[str | None, Header()] = None,

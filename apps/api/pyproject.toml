@@ -3,7 +3,13 @@ name = "remindly-api"
 version = "0.1.0"
 description = "Remindly API (FastAPI). Health checks now, Slack and the check engine later"
 requires-python = ">=3.12"
-dependencies = ["remindly-core", "fastapi>=0.115", "uvicorn[standard]>=0.32"]
+dependencies = [
+    "remindly-core",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "slack-bolt>=1.21",
+    "aiohttp>=3.10",
+]
 
 [tool.uv.sources]
 remindly-core = { workspace = true }

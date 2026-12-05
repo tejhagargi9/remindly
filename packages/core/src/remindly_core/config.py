@@ -76,11 +76,11 @@ class Settings(BaseSettings):
     # Without it they are registered globally.
     discord_dev_guild_id: str | None = None
 
-    # Slack
+    # Slack. Everything goes over HTTPS (Slack requires an HTTPS redirect URL,
+    # so local dev needs a tunnel anyway and Socket Mode would buy nothing).
     slack_client_id: str | None = None
     slack_client_secret: SecretStr | None = None
     slack_signing_secret: SecretStr | None = None
-    slack_app_token: SecretStr | None = None
 
     # Security
     token_encryption_key: SecretStr | None = None
@@ -113,6 +113,24 @@ class Settings(BaseSettings):
     @property
     def langfuse_enabled(self) -> bool:
         return bool(self.langfuse_public_key and self.langfuse_secret_key)
+
+    def missing_slack_settings(self) -> list[str]:
+        """Settings the Slack app needs that aren't set, as env var names.
+
+        TOKEN_ENCRYPTION_KEY counts: Slack tokens are stored, and Remindly
+        never stores a token it can't encrypt.
+        """
+        required = (
+            "slack_client_id",
+            "slack_client_secret",
+            "slack_signing_secret",
+            "token_encryption_key",
+        )
+        return [name.upper() for name in required if getattr(self, name) is None]
+
+    @property
+    def slack_enabled(self) -> bool:
+        return not self.missing_slack_settings()
 
 
 @lru_cache

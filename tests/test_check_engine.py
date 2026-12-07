@@ -11,7 +11,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from remindly_core import llm
-from remindly_core.check import CheckRequest, WorkspaceNotFound, record_feedback, run_check
+from remindly_core.check import (
+    CheckRequest,
+    Evidence,
+    EvidenceSourceError,
+    WorkspaceNotFound,
+    record_feedback,
+    run_check,
+)
 from remindly_core.config import Settings
 from remindly_core.ingest import MessageInfo, store_messages
 from remindly_core.models import (
@@ -285,3 +292,188 @@ async def test_unknown_workspace(
 ) -> None:
     with pytest.raises(WorkspaceNotFound):
         await run_check(sessionmaker, settings, request(LAUNCH_DRAFT, workspace_external_id="x"))
+
+
+# --- A live, per-person evidence source (Slack) -------------------------------
+
+
+class LiveSource:
+    """Stands in for Slack's live search: evidence that was never stored."""
+
+    name = "fake_live"
+    ephemeral = True
+    needs_vector = False
+
+    def __init__(self, *evidence: Evidence) -> None:
+        self.evidence = list(evidence)
+        self.queries: list[Any] = []
+
+    async def find(self, query: Any) -> list[Evidence]:
+        self.queries.append(query)
+        return self.evidence
+
+
+def live_evidence(statement: str = "Payments changes go to staging first.") -> Evidence:
+    return Evidence(
+        kind=FactKind.DECISION,
+        statement=statement,
+        author="Dana",
+        channel_name="engineering",
+        sent_at=NOW - timedelta(days=2),
+        permalink="https://acme.slack.com/archives/C1/p1",
+        score=1.0,
+    )
+
+
+async def _slack_workspace(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    async with sessionmaker() as session:
+        await record_install(
+            session, platform=Platform.SLACK, external_id="T1", name="Acme", channels=[]
+        )
+        await session.commit()
+
+
+SLACK_DRAFT = "Deploying the payments retry fix straight to production now"
+SLACK_NUDGE = {
+    "nudges": [
+        {
+            "kind": "conflict",
+            "text": "Dana said payments changes go to staging first.",
+            "insert_text": "Staging first, then production.",
+            "evidence": ["E1"],
+            "confidence": 0.9,
+        }
+    ]
+}
+
+
+def slack_request(draft: str) -> CheckRequest:
+    return CheckRequest(
+        platform=Platform.SLACK,
+        workspace_external_id="T1",
+        channel_external_id="C1",
+        channel_name="engineering",
+        user_external_id="U1",
+        draft=draft,
+    )
+
+
+async def test_a_live_source_is_used_instead_of_stored_memory(
+    sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, model: FakeModel
+) -> None:
+    await _slack_workspace(sessionmaker)
+    source = LiveSource(live_evidence())
+    model.answers.append(SLACK_NUDGE)
+
+    result = await run_check(
+        sessionmaker, settings, slack_request(SLACK_DRAFT), source=source, now=NOW
+    )
+
+    assert result.status == "nudged"
+    [nudge] = result.nudges
+    # The person still sees the wording and the proof.
+    assert nudge.text == "Dana said payments changes go to staging first."
+    [proof] = nudge.evidence
+    assert proof.permalink == "https://acme.slack.com/archives/C1/p1"
+    assert "staging first" in model.calls[0]["prompt"]
+    # No embedding call: the source does its own searching.
+    assert model.embed_calls == 0
+    assert len(source.queries) == 1
+
+
+async def test_nothing_from_a_live_source_is_written_down(
+    sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, model: FakeModel
+) -> None:
+    await _slack_workspace(sessionmaker)
+    model.answers.append(SLACK_NUDGE)
+    result = await run_check(
+        sessionmaker,
+        settings,
+        slack_request(SLACK_DRAFT),
+        source=LiveSource(live_evidence()),
+        now=NOW,
+    )
+
+    async with sessionmaker() as session:
+        nudge = (await session.execute(select(Nudge))).scalar_one()
+        # The kind, the confidence and a permalink: enough for feedback and the
+        # dashboard, and nothing that was said in Slack.
+        assert nudge.kind == NudgeKind.CONFLICT and nudge.confidence == 0.9
+        assert nudge.evidence == [{"permalink": "https://acme.slack.com/archives/C1/p1"}]
+        assert nudge.text == "" and nudge.insert_text is None
+        assert "staging" not in json.dumps(nudge.evidence)
+    # Feedback still works, which is what the stored row is for.
+    assert await record_feedback(sessionmaker, result.nudges[0].id, FeedbackAction.ADDED)
+
+
+async def test_live_results_are_never_cached_for_the_next_person(
+    sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, model: FakeModel
+) -> None:
+    """Two members see different things in Slack, so one person's check is theirs."""
+    await _slack_workspace(sessionmaker)
+
+    class FakeRedis:
+        def __init__(self) -> None:
+            self.data: dict[str, str] = {}
+
+        async def get(self, key: str) -> str | None:
+            return self.data.get(key)
+
+        async def set(self, key: str, value: str, ex: int) -> None:
+            self.data[key] = value
+
+    redis: Any = FakeRedis()
+    model.answers += [SLACK_NUDGE, SLACK_NUDGE]
+    first = await run_check(
+        sessionmaker,
+        settings,
+        slack_request(SLACK_DRAFT),
+        source=LiveSource(live_evidence()),
+        redis=redis,
+        now=NOW,
+    )
+    again = await run_check(
+        sessionmaker,
+        settings,
+        slack_request(SLACK_DRAFT),
+        source=LiveSource(live_evidence()),
+        redis=redis,
+        now=NOW,
+    )
+
+    assert not again.cached and again.check_id != first.check_id
+    assert len(model.calls) == 2
+    assert redis.data == {}
+
+
+async def test_a_live_source_that_finds_nothing_still_runs_the_checklist(
+    sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, model: FakeModel
+) -> None:
+    await _slack_workspace(sessionmaker)
+    model.answers.append(llm.LLMError("down"))
+    model.answers.append(llm.LLMError("down"))
+
+    result = await run_check(
+        sessionmaker,
+        settings,
+        slack_request("Deploying the payments retry fix in a few minutes"),
+        source=LiveSource(),
+        now=NOW,
+    )
+    assert result.fallback == "rules_only"
+    assert [n.kind for n in result.nudges] == [NudgeKind.CHECKLIST]
+
+
+async def test_a_source_the_person_must_fix_is_not_hidden(
+    sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, model: FakeModel
+) -> None:
+    await _slack_workspace(sessionmaker)
+
+    class Unavailable(LiveSource):
+        async def find(self, query: Any) -> list[Evidence]:
+            raise EvidenceSourceError("missing_scope", "Reconnect Remindly.")
+
+    with pytest.raises(EvidenceSourceError):
+        await run_check(
+            sessionmaker, settings, slack_request(SLACK_DRAFT), source=Unavailable(), now=NOW
+        )

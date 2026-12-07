@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Any
 
 from remindly_core import llm
-from remindly_core.check.retrieve import Evidence
+from remindly_core.check.evidence import Evidence
 from remindly_core.check.rules import ChecklistGap
 from remindly_core.config import Settings
 from remindly_core.models import NudgeKind
@@ -214,7 +214,7 @@ def rank(
         if c.confidence < threshold or c.kind in quiet_kinds:
             continue
         key = _norm(c.text)
-        refs = frozenset([str(e.fact_id) for e in c.evidence] + [g.field for g in c.gaps])
+        refs = frozenset([e.ref for e in c.evidence] + [g.field for g in c.gaps])
         if key in seen_text or refs in seen_evidence:
             continue
         seen_text.add(key)

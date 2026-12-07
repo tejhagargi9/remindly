@@ -82,6 +82,19 @@ class Settings(BaseSettings):
     slack_client_secret: SecretStr | None = None
     slack_signing_secret: SecretStr | None = None
 
+    # Slack live search (assistant.search.context), the evidence source for a
+    # Slack check. Slack's own limits are the reason for every default here: the
+    # docs ask for fewer than 10 calls per user request, and cap a member at
+    # about 10 calls a minute and `limit` at 20 results.
+    slack_search_max_queries: int = Field(default=2, ge=1, le=5)
+    slack_search_limit: int = Field(default=20, ge=1, le=20)
+    # Ignore anything older than this (0 searches all of history).
+    slack_search_days: int = Field(default=90, ge=0)
+    # Our own pacing per member, kept under Slack's ~10/min.
+    slack_search_per_minute: int = Field(default=8, ge=1)
+    # A check is interactive: give up on the search rather than make them wait.
+    slack_search_timeout_seconds: float = Field(default=4.0, gt=0)
+
     # Security
     token_encryption_key: SecretStr | None = None
     jwt_secret: SecretStr | None = None

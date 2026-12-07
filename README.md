@@ -137,11 +137,20 @@ Slack only talks to HTTPS URLs, so local development needs a tunnel to your API.
 
 4. **Restart the API**, then open `http://localhost:8000/install/slack` and approve the install. That one link does both jobs: it installs Remindly for the workspace and connects your own account.
 
-5. Run `/remindly` in a channel. In this phase it confirms your account is connected; the modal and the nudges arrive with V0.5.
+5. Run `/remindly <your message>` in a channel. Remindly searches Slack live as you, checks the draft and replies privately with what it is missing. The reply is plain text for now: the modal, the Add buttons and Send-as-you arrive with the rest of V0.5.
 
 6. **For production**, set `PUBLIC_API_URL=https://api.remindly.space` and use the manifest's own URLs. Nothing else changes.
 
 **What Remindly does with Slack:** there is no channel allow-list, because nothing from Slack is stored. A check searches Slack live with the token of the person running it, so it can only see what they can already see. Remindly never asks for the DM search scopes (`search:read.im`, `search:read.mpim`), and a test enforces that. Removing the app deletes everything stored for the workspace, and a revoked token is forgotten rather than retried.
+
+A Slack check calls [`assistant.search.context`](https://docs.slack.dev/reference/methods/assistant.search.context) at most `SLACK_SEARCH_MAX_QUERIES` times: once with the draft itself (the search is semantic) and once with the concrete things it names, a PR number or its rarest words. Results from both are merged with the same rank fusion and recency decay the Discord side uses, so nudges rank alike on either platform. Slack paces a member at about ten searches a minute across every app they use, so Remindly stays under that (`SLACK_SEARCH_PER_MINUTE`) and a check that runs out of budget falls back to its checklist rules rather than failing.
+
+Two things follow from the evidence being live and per-person, and the engine enforces both for any source marked `ephemeral` (see `packages/core/src/remindly_core/check/evidence.py`):
+
+- **Nothing is cached.** Two members see different things in Slack, so a cache keyed by the draft would hand one person's results to another. Only Discord checks reuse `CHECK_CACHE_SECONDS`.
+- **No nudge text is written down.** A nudge's wording paraphrases what the search found, so for Slack the stored row keeps the kind, the confidence and a permalink and nothing more. That is all the feedback loop and the dashboard need, and it keeps "nothing from Slack is stored" true of the database as well as the search.
+
+If Slack's search is unavailable for a workspace or the person's token no longer carries the scopes, the check says so and what to do about it instead of reporting a clean draft.
 
 ## Environment variables
 
@@ -151,6 +160,8 @@ Slack only talks to HTTPS URLs, so local development needs a tunnel to your API.
 | `LLM_CLASSIFY_MODEL`, `LLM_EXTRACT_MODEL`, `LLM_JUDGE_MODEL`, `EMBEDDING_MODEL` | Model IDs via LiteLLM |
 | `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | Discord |
 | `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET` | Slack. All three plus `TOKEN_ENCRYPTION_KEY` are needed, or the Slack routes aren't mounted |
+| `SLACK_SEARCH_MAX_QUERIES`, `SLACK_SEARCH_LIMIT`, `SLACK_SEARCH_DAYS` | Slack live search: calls per check (default `2`), results per call (max and default `20`), how far back to look (default `90` days, `0` for all of it) |
+| `SLACK_SEARCH_PER_MINUTE`, `SLACK_SEARCH_TIMEOUT_SECONDS` | Searches a member may spend in a minute (default `8`, under Slack's ~10) and how long one may take (default `4`) |
 | `TOKEN_ENCRYPTION_KEY`, `JWT_SECRET` | Security. `TOKEN_ENCRYPTION_KEY` encrypts stored Slack tokens: `uv run python -m remindly_core.crypto` |
 | `PUBLIC_API_URL`, `PUBLIC_APP_URL` | `https://api.remindly.space`, `https://app.remindly.space` |
 | `CHECK_CONFIDENCE_THRESHOLD` | Minimum confidence to show a nudge (default `0.6`) |
@@ -172,6 +183,8 @@ CI (`.github/workflows/backend.yml`) runs lint, migrations and all tests against
 
 The memory pipeline works like this: the bot stores messages from allowed channels → the worker groups them into conversations → once a conversation has been quiet for `EXTRACTION_QUIET_SECONDS`, the model extracts facts (each linked to the message that proves it) → facts are embedded with Voyage and checked against older ones, which are marked superseded when replaced. Edits and deletes re-run extraction for that conversation. Calls are paced under `LLM_TOKENS_PER_MINUTE` for Groq's free tier. If an embedding call is rate limited (Voyage's free tier without a payment method allows about 3 requests a minute), the retry finishes the embedding without extracting again.
 
+That pipeline is Discord's. Slack has no pipeline: a check searches Slack at the moment it runs (`apps/api/src/remindly_api/slack/search.py`) and keeps nothing, so there is nothing to ingest, group, extract or embed.
+
 Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cost ≤ $0.002 per check.
 
 ## Roadmap
@@ -182,7 +195,8 @@ Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cos
 - [x] **Phase 1c (check engine):** skip casual → classify → entities → retrieve (vector + keyword + entity + channel, RRF, recency) → rule checklist → LLM judge with fallbacks → rank; `POST /internal/check`, nudge feedback, drafts never stored
 - [x] **Phase 1d (`/remindly`):** private nudges with sources; Add / Add all / Not useful / Copy / Edit buttons; one-click "Post" as the user via a channel webhook (Copy instead when Manage Webhooks is off)
 - [x] **Phase 2a (Slack install):** app manifest, OAuth install and per-member connect in one flow, tokens encrypted at rest, Redis-backed single-use OAuth state, uninstall and token-revocation handling, Enterprise Grid keys
-- [ ] **V0.5 (Slack):** live Real-time Search (`assistant.search.context`) as the check's evidence source, Block Kit modal, Add + Send as user, dashboard
+- [x] **Phase 2b (Slack live search):** the check engine takes a pluggable evidence source; Slack's `assistant.search.context` searched as the person, merged with the same rank fusion and recency decay, paced under Slack's per-member limit, never cached and never stored; `/remindly <message>` replies with real nudges
+- [ ] **V0.5 (Slack):** Block Kit modal, Add + Send as user, dashboard
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch
 - [ ] **Later:** GitHub source, Slack Marketplace, Microsoft Teams, Outlook, Telegram, WhatsApp
 

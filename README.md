@@ -113,11 +113,35 @@ The landing site is separate: `cd apps/web && npm install && npm run dev`.
 
 ### Slack app
 
-1. At [api.slack.com/apps](https://api.slack.com/apps), click **Create New App**, choose **From manifest**, and paste `slack-manifest.yml`.
-2. Turn on **Socket Mode** for local dev and put the app-level token in `SLACK_APP_TOKEN`.
-3. Add the bot scopes `commands` and `chat:write`. Add the user scopes `chat:write` plus the Real-time Search scopes (check Slack's RTS docs for current names).
-4. **Install to Workspace**, then run `/remindly` in any channel.
-5. For production, set Request URL to `https://api.remindly.space/slack/events` and the OAuth redirect to `https://api.remindly.space/slack/oauth_redirect`.
+Slack only talks to HTTPS URLs, so local development needs a tunnel to your API. There is no Socket Mode path: the OAuth redirect would still have to be HTTPS, so a tunnel is required either way.
+
+1. **Start a tunnel** to port 8000 and keep the terminal open:
+
+   ```bash
+   cloudflared tunnel --url http://localhost:8000     # or: ngrok http 8000
+   ```
+
+   Put the `https://…` URL it prints into `PUBLIC_API_URL` in `.env`. It has to match the app's redirect URL exactly, so if the tunnel URL changes you update both.
+
+2. **Create the app.** At [api.slack.com/apps](https://api.slack.com/apps) click **Create New App** → **From a manifest**, pick your test workspace, and paste `slack-manifest.yml`. Replace every `https://api.remindly.space` in it with your tunnel URL first.
+
+3. **Copy the credentials** from **Settings → Basic Information** into `.env`:
+
+   | In Slack | In `.env` |
+   |---|---|
+   | App Credentials → Client ID | `SLACK_CLIENT_ID` |
+   | App Credentials → Client Secret (**Show**) | `SLACK_CLIENT_SECRET` |
+   | App Credentials → Signing Secret (**Show**) | `SLACK_SIGNING_SECRET` |
+
+   You also need `TOKEN_ENCRYPTION_KEY`; generate one with `uv run python -m remindly_core.crypto`. Slack tokens are stored, and Remindly refuses to store a token it can't encrypt, so the Slack routes stay switched off until that key is set. The API logs `api.slack_disabled` with the names of whatever is missing.
+
+4. **Restart the API**, then open `http://localhost:8000/install/slack` and approve the install. That one link does both jobs: it installs Remindly for the workspace and connects your own account.
+
+5. Run `/remindly` in a channel. In this phase it confirms your account is connected; the modal and the nudges arrive with V0.5.
+
+6. **For production**, set `PUBLIC_API_URL=https://api.remindly.space` and use the manifest's own URLs. Nothing else changes.
+
+**What Remindly does with Slack:** there is no channel allow-list, because nothing from Slack is stored. A check searches Slack live with the token of the person running it, so it can only see what they can already see. Remindly never asks for the DM search scopes (`search:read.im`, `search:read.mpim`), and a test enforces that. Removing the app deletes everything stored for the workspace, and a revoked token is forgotten rather than retried.
 
 ## Environment variables
 
@@ -126,8 +150,8 @@ The landing site is separate: `cd apps/web && npm install && npm run dev`.
 | `DATABASE_URL`, `REDIS_URL` | Storage and queue |
 | `LLM_CLASSIFY_MODEL`, `LLM_EXTRACT_MODEL`, `LLM_JUDGE_MODEL`, `EMBEDDING_MODEL` | Model IDs via LiteLLM |
 | `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | Discord |
-| `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET`, `SLACK_APP_TOKEN` | Slack |
-| `TOKEN_ENCRYPTION_KEY`, `JWT_SECRET` | Security |
+| `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET` | Slack. All three plus `TOKEN_ENCRYPTION_KEY` are needed, or the Slack routes aren't mounted |
+| `TOKEN_ENCRYPTION_KEY`, `JWT_SECRET` | Security. `TOKEN_ENCRYPTION_KEY` encrypts stored Slack tokens: `uv run python -m remindly_core.crypto` |
 | `PUBLIC_API_URL`, `PUBLIC_APP_URL` | `https://api.remindly.space`, `https://app.remindly.space` |
 | `CHECK_CONFIDENCE_THRESHOLD` | Minimum confidence to show a nudge (default `0.6`) |
 | `CHECK_MAX_NUDGES` | Most nudges shown per check (default `3`) |
@@ -157,7 +181,8 @@ Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cos
 - [x] **Phase 1b (Discord memory):** live message ingest + history backfill, conversation grouping, fact extraction (Groq `gpt-oss`), Voyage embeddings (`voyage-3.5-lite`, 1024 dims), superseding outdated facts, secret redaction
 - [x] **Phase 1c (check engine):** skip casual → classify → entities → retrieve (vector + keyword + entity + channel, RRF, recency) → rule checklist → LLM judge with fallbacks → rank; `POST /internal/check`, nudge feedback, drafts never stored
 - [x] **Phase 1d (`/remindly`):** private nudges with sources; Add / Add all / Not useful / Copy / Edit buttons; one-click "Post" as the user via a channel webhook (Copy instead when Manage Webhooks is off)
-- [ ] **V0.5 (Slack):** Bolt app, Block Kit modal, live Real-time Search, Add + Send as user, dashboard
+- [x] **Phase 2a (Slack install):** app manifest, OAuth install and per-member connect in one flow, tokens encrypted at rest, Redis-backed single-use OAuth state, uninstall and token-revocation handling, Enterprise Grid keys
+- [ ] **V0.5 (Slack):** live Real-time Search (`assistant.search.context`) as the check's evidence source, Block Kit modal, Add + Send as user, dashboard
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch
 - [ ] **Later:** GitHub source, Slack Marketplace, Microsoft Teams, Outlook, Telegram, WhatsApp
 

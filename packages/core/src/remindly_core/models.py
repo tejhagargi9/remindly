@@ -4,6 +4,7 @@ Shape of the data:
 
     Workspace (a Discord server or Slack workspace)
      ├─ Install         who installed Remindly, encrypted bot token, scopes
+     ├─ UserToken       Slack only: one member's encrypted user token
      ├─ Channel         admin allow-list: Remindly only reads allowed channels
      │   ├─ Message     Discord only (Slack is searched live and never stored)
      │   └─ Thread      a conversation grouped from messages
@@ -136,13 +137,21 @@ class Workspace(Base):
     installs: Mapped[list[Install]] = relationship(
         back_populates="workspace", cascade="all, delete-orphan", passive_deletes=True
     )
+    user_tokens: Mapped[list[UserToken]] = relationship(
+        back_populates="workspace", cascade="all, delete-orphan", passive_deletes=True
+    )
     channels: Mapped[list[Channel]] = relationship(
         back_populates="workspace", cascade="all, delete-orphan", passive_deletes=True
     )
 
 
 class Install(Base):
-    """One installation of the app into a workspace, with its encrypted bot token."""
+    """One installation of the app into a workspace, with its encrypted bot token.
+
+    The `slack_*` / `app_id` / `enterprise_*` columns are only filled in for
+    Slack: Discord's bot token is one static token for the whole app, not one
+    per server, so it lives in DISCORD_BOT_TOKEN instead of here.
+    """
 
     __tablename__ = "installs"
 
@@ -158,9 +167,54 @@ class Install(Base):
     bot_token_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
     scopes: Mapped[list[str]] = mapped_column(ARRAY(String(100)), default=list)
     installed_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = _updated_at()
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # Slack only. Bolt needs the bot's own ids back to authorize each request.
+    app_id: Mapped[str | None] = mapped_column(String(64))
+    bot_id: Mapped[str | None] = mapped_column(String(64))
+    bot_user_id: Mapped[str | None] = mapped_column(String(64))
+    # Set on Enterprise Grid. `is_enterprise_install` means the token covers the
+    # whole org, and the workspace's external_id is the enterprise id.
+    enterprise_id: Mapped[str | None] = mapped_column(String(64))
+    enterprise_name: Mapped[str | None] = mapped_column(String(200))
+    is_enterprise_install: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
+
     workspace: Mapped[Workspace] = relationship(back_populates="installs")
+
+
+class UserToken(Base):
+    """One member's own OAuth token.
+
+    Slack only, and the reason is the privacy model: nothing from Slack is
+    stored, so a check searches Slack live *as the person running it*, with
+    their token and therefore their visibility. On Discord, Remindly posts
+    through a webhook and needs no per-person token.
+    """
+
+    __tablename__ = "user_tokens"
+    __table_args__ = (UniqueConstraint("workspace_id", "external_user_id"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), index=True
+    )
+    external_user_id: Mapped[str] = mapped_column(String(64))
+    status: Mapped[InstallStatus] = mapped_column(
+        _pg_enum(InstallStatus, "install_status"), default=InstallStatus.ACTIVE
+    )
+    # Encrypted with TOKEN_ENCRYPTION_KEY (remindly_core.crypto). Never stored in plain text.
+    token_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # What the person actually granted. Compared against the scopes Remindly
+    # needs now, so a token granted before a new scope can be spotted.
+    scopes: Mapped[list[str]] = mapped_column(ARRAY(String(100)), default=list)
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = _updated_at()
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    workspace: Mapped[Workspace] = relationship(back_populates="user_tokens")
 
 
 class Channel(Base):
@@ -378,5 +432,6 @@ __all__ = [
     "NudgeKind",
     "Platform",
     "Thread",
+    "UserToken",
     "Workspace",
 ]

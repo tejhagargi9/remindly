@@ -21,3 +21,6 @@ build/
 Thumbs.db
 .idea/
 .vscode/
+
+# Local Slack manifest with a personal tunnel URL (see README "Slack app")
+slack-manifest.dev.yml

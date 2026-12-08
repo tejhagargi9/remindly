@@ -13,6 +13,8 @@ the team you signed in to.
 
 from __future__ import annotations
 
+import base64
+import json
 import secrets
 from typing import Any
 from urllib.parse import urlencode
@@ -38,6 +40,7 @@ CALLBACK_PATH = "/auth/slack/callback"
 LOGOUT_PATH = "/auth/logout"
 
 AUTHORIZE_URL = "https://slack.com/openid/connect/authorize"
+ISSUER = "https://slack.com"
 TOKEN_URL = "https://slack.com/api/openid.connect.token"  # noqa: S105 - a URL, not a secret
 # Identity only. Not one of the scopes the app works with.
 SCOPES = ",".join(SIGN_IN_SCOPES)
@@ -79,17 +82,47 @@ async def exchange(settings: Settings, code: str) -> dict[str, Any]:
     return body
 
 
-def claims(token_response: dict[str, Any]) -> tuple[str, str, str]:
-    """(team id, user id, display name) out of the id_token's payload.
+def id_token_payload(id_token: str) -> dict[str, Any]:
+    """The claims inside the id_token Slack returned.
 
-    Slack returns these at the top level of the token response as well as
-    inside the signed id_token. We read the top level: the response came
-    straight from Slack over TLS using our client secret, so there is no third
-    party in between whose signature we would be checking.
+    The signature isn't checked, and that is the OpenID Connect rule rather
+    than a shortcut (Core 1.0, section 3.1.3.7): this token came straight from
+    Slack's token endpoint, over TLS, in answer to a request carrying our
+    client secret, so TLS has already established who sent it. The audience
+    and issuer are still checked, in `claims`.
     """
-    user = str(token_response.get("sub") or "")
-    team = str(token_response.get("https://slack.com/team_id") or "")
-    name = str(token_response.get("name") or "")
+    try:
+        _, payload, _ = id_token.split(".")
+        padded = payload + "=" * (-len(payload) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded))
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ValueError(f"unreadable id_token: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("unreadable id_token: not an object")
+    return data
+
+
+def claims(
+    settings: Settings, token_response: dict[str, Any], *, nonce: str
+) -> tuple[str, str, str]:
+    """(team id, user id, display name), from the id_token.
+
+    Slack puts who you are inside the id_token, not at the top level of the
+    response — which carries little more than `ok`, the access token and the
+    id_token itself.
+    """
+    payload = id_token_payload(str(token_response.get("id_token") or ""))
+    if payload.get("iss") != ISSUER:
+        raise ValueError(f"id_token from an unexpected issuer: {payload.get('iss')!r}")
+    audience = payload.get("aud")
+    audiences = audience if isinstance(audience, list) else [audience]
+    if settings.slack_client_id not in audiences:
+        raise ValueError("id_token was issued to a different app")
+    if not secrets.compare_digest(str(payload.get("nonce") or ""), nonce):
+        raise ValueError("id_token was issued for a different sign-in (nonce)")
+    user = str(payload.get("sub") or payload.get("https://slack.com/user_id") or "")
+    team = str(payload.get("https://slack.com/team_id") or "")
+    name = str(payload.get("name") or payload.get("given_name") or "")
     return team, user, name
 
 
@@ -138,14 +171,19 @@ def create_router(
         """Send them to Slack to say who they are."""
         if not settings.slack_enabled:
             raise HTTPException(status_code=503, detail="Slack sign-in isn't configured.")
+        # `state` ties the callback to this browser; `nonce` comes back inside
+        # the id_token and ties the token to this sign-in, so an old token
+        # can't be replayed into a new one.
         state = secrets.token_urlsafe(24)
-        await redis.set(STATE_PREFIX + state, "1", ex=STATE_TTL_SECONDS)
+        nonce = secrets.token_urlsafe(24)
+        await redis.set(STATE_PREFIX + state, nonce, ex=STATE_TTL_SECONDS)
         query = urlencode(
             {
                 "response_type": "code",
                 "scope": SCOPES,
                 "client_id": settings.slack_client_id or "",
                 "state": state,
+                "nonce": nonce,
                 "redirect_uri": redirect_uri(settings),
             }
         )
@@ -163,16 +201,21 @@ def create_router(
         if error or not code or not state:
             return RedirectResponse(_landing(settings, error=error or "cancelled"), 302)
         # Single use: a state that can be replayed is not protecting anything.
-        if not await redis.delete(STATE_PREFIX + state):
+        nonce = await redis.getdel(STATE_PREFIX + state)
+        if nonce is None:
             log.warning("dashboard.login_state_unknown")
             return RedirectResponse(_landing(settings, error="expired"), 302)
 
         try:
-            team_id, user_id, name = claims(await exchange(settings, code))
+            team_id, user_id, name = claims(
+                settings, await exchange(settings, code), nonce=str(nonce)
+            )
         except (httpx.HTTPError, ValueError) as exc:
             log.warning("dashboard.login_failed", error=str(exc))
             return RedirectResponse(_landing(settings, error="slack"), 302)
         if not team_id or not user_id:
+            # Never silently: this is exactly the failure that's hard to see.
+            log.warning("dashboard.login_failed", error="no team or user in the id_token")
             return RedirectResponse(_landing(settings, error="slack"), 302)
 
         async with sessionmaker() as db:
@@ -258,6 +301,7 @@ __all__ = [
     "clear_session_cookie",
     "create_router",
     "exchange",
+    "id_token_payload",
     "redirect_uri",
     "set_session_cookie",
 ]

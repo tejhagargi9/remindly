@@ -8,6 +8,8 @@ store leans on pipelines and sets, and a fake would only test the fake.
 
 from __future__ import annotations
 
+import base64
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -257,11 +259,58 @@ async def test_ending_a_workspace_signs_out_everyone_there_and_nobody_else(
 # --- Signing in with Slack ------------------------------------------------------
 
 
-def test_the_identity_comes_from_slacks_own_claims() -> None:
-    assert auth.claims(
-        {"ok": True, "sub": "U1", "https://slack.com/team_id": "T1", "name": "Dana"}
-    ) == ("T1", "U1", "Dana")
-    assert auth.claims({"ok": True}) == ("", "", "")
+def id_token(**claims: Any) -> str:
+    """A JWT shaped like Slack's: header.payload.signature, base64url, unpadded."""
+
+    def part(data: dict[str, Any]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+
+    payload = {"iss": "https://slack.com", "aud": "123.456", **claims}
+    return f"{part({'alg': 'RS256', 'typ': 'JWT'})}.{part(payload)}.signature"
+
+
+def slack_response(**claims: Any) -> dict[str, Any]:
+    """What openid.connect.token really returns: who you are is *inside* the id_token."""
+    base = {"sub": MEMBER, "https://slack.com/team_id": "T1", "name": "Dana"}
+    return {"ok": True, "access_token": "xoxp-1", "token_type": "Bearer",
+            "id_token": id_token(**{**base, **claims})}  # fmt: skip
+
+
+def test_the_identity_comes_from_inside_the_id_token(dash_settings: Settings) -> None:
+    assert auth.claims(dash_settings, slack_response(nonce="n"), nonce="n") == (
+        "T1",
+        MEMBER,
+        "Dana",
+    )
+
+
+def test_a_token_from_another_sign_in_is_refused(dash_settings: Settings) -> None:
+    """The nonce: a token issued for an earlier sign-in can't be replayed."""
+    with pytest.raises(ValueError, match="nonce"):
+        auth.claims(dash_settings, slack_response(nonce="old"), nonce="new")
+
+
+def test_who_you_are_at_the_top_level_is_not_trusted(dash_settings: Settings) -> None:
+    """The shape this was first written against, wrongly. Slack doesn't send it."""
+    flat = {"ok": True, "sub": "U1", "https://slack.com/team_id": "T1", "name": "Dana"}
+    with pytest.raises(ValueError, match="id_token"):
+        auth.claims(dash_settings, flat, nonce="n")
+
+
+def test_a_token_for_another_app_is_refused(dash_settings: Settings) -> None:
+    with pytest.raises(ValueError, match="different app"):
+        auth.claims(dash_settings, slack_response(aud="999.999", nonce="n"), nonce="n")
+
+
+def test_a_token_from_someone_else_is_refused(dash_settings: Settings) -> None:
+    with pytest.raises(ValueError, match="issuer"):
+        auth.claims(dash_settings, slack_response(iss="https://evil.example", nonce="n"), nonce="n")
+
+
+@pytest.mark.parametrize("token", ["", "not-a-jwt", "a.!!!.c", "a.bnVsbA.c"])
+def test_an_unreadable_id_token_is_refused(dash_settings: Settings, token: str) -> None:
+    with pytest.raises(ValueError):
+        auth.claims(dash_settings, {"ok": True, "id_token": token}, nonce="n")
 
 
 async def test_signing_in_asks_slack_who_you_are_and_nothing_more(
@@ -277,7 +326,8 @@ async def test_signing_in_asks_slack_who_you_are_and_nothing_more(
     assert query["scope"] == ["openid,profile"]
     assert query["redirect_uri"] == ["https://api.example.test/auth/slack/callback"]
     [state] = query["state"]
-    assert await redis.get(auth.STATE_PREFIX + state) is not None
+    [nonce] = query["nonce"]
+    assert await redis.get(auth.STATE_PREFIX + state) == nonce
 
 
 def _landing_error(response: httpx.Response) -> str | None:
@@ -288,14 +338,20 @@ def _landing_error(response: httpx.Response) -> str | None:
     return errors[0] if errors else None
 
 
+# The nonce the latest sign-in sent to Slack, so the fake Slack can echo it.
+_sent: dict[str, str] = {}
+
+
 async def start_login(client: httpx.AsyncClient) -> str:
     response = await client.get(auth.LOGIN_PATH)
-    return parse_qs(urlparse(response.headers["location"]).query)["state"][0]
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    _sent["nonce"] = query["nonce"][0]
+    return query["state"][0]
 
 
 def slack_says(monkeypatch: pytest.MonkeyPatch, team: str = "T1", user: str = MEMBER) -> None:
     async def exchange(settings: Settings, code: str) -> dict[str, Any]:
-        return {"ok": True, "sub": user, "https://slack.com/team_id": team, "name": "Dana"}
+        return slack_response(sub=user, nonce=_sent["nonce"], **{"https://slack.com/team_id": team})
 
     monkeypatch.setattr(auth, "exchange", exchange)
 
@@ -337,6 +393,35 @@ async def test_slack_failing_the_exchange_is_explained(
         raise ValueError("invalid_code")
 
     monkeypatch.setattr(auth, "exchange", broken)
+    state = await start_login(client)
+    response = await client.get(auth.CALLBACK_PATH, params={"code": "c", "state": state})
+    assert _landing_error(response) == "slack"
+    assert "set-cookie" not in response.headers
+
+
+async def test_an_id_token_without_a_user_is_explained(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def exchange(settings: Settings, code: str) -> dict[str, Any]:
+        return slack_response(sub="", nonce=_sent["nonce"])
+
+    monkeypatch.setattr(auth, "exchange", exchange)
+    state = await start_login(client)
+    response = await client.get(auth.CALLBACK_PATH, params={"code": "c", "state": state})
+    assert _landing_error(response) == "slack"
+
+
+async def test_a_replayed_token_cannot_sign_in(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await make_workspace(sessionmaker)
+
+    async def exchange(settings: Settings, code: str) -> dict[str, Any]:
+        return slack_response(nonce="from-some-earlier-sign-in")
+
+    monkeypatch.setattr(auth, "exchange", exchange)
     state = await start_login(client)
     response = await client.get(auth.CALLBACK_PATH, params={"code": "c", "state": state})
     assert _landing_error(response) == "slack"

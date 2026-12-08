@@ -1,10 +1,17 @@
 """The check engine: is anything important missing from this draft?
 
-    skip casual -> classify -> entities -> retrieve -> rules -> LLM judge -> rank
+    skip casual -> classify -> entities -> find evidence -> rules -> judge -> rank
 
 `run_check()` is called by the Discord bot directly and by the API's
-/internal/check endpoint (Slack, later). The draft is never stored: a check
-row keeps a keyed hash of it, plus the nudges that were shown.
+/internal/check endpoint (which the Slack app goes through). The draft is never
+stored: a check row keeps a keyed hash of it, plus the nudges that were shown.
+
+Where the evidence comes from is the caller's choice, because it differs by
+platform: Discord searches stored memory, Slack searches Slack live as the
+person running the check. Pass an `EvidenceSource` (see check/evidence.py) or
+let the engine default to stored memory. A source that is `ephemeral` turns off
+the result cache and stops nudge text being written down; the engine enforces
+that here, in one place.
 """
 
 from __future__ import annotations
@@ -23,7 +30,9 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from remindly_core import llm
-from remindly_core.check import classify, judge, retrieve, rules
+from remindly_core.check import classify, judge, rules
+from remindly_core.check.evidence import EvidenceQuery, EvidenceSource
+from remindly_core.check.retrieve import StoredSource
 from remindly_core.config import Settings
 from remindly_core.db import session_scope
 from remindly_core.models import (
@@ -181,9 +190,16 @@ async def run_check(
     settings: Settings,
     request: CheckRequest,
     *,
+    source: EvidenceSource | None = None,
     redis: Redis | None = None,
     now: datetime | None = None,
 ) -> CheckResult:
+    """Run one check. `source` defaults to the workspace's stored memory.
+
+    Raises `WorkspaceNotFound` if Remindly isn't installed, and whatever
+    `EvidenceSourceError` the source raises when the person has to act (a Slack
+    permission, for instance) rather than hiding it as "nothing found".
+    """
     started = time.perf_counter()
     now = now or datetime.now(UTC)
     digest = draft_hash(settings, request)
@@ -211,6 +227,8 @@ async def run_check(
                     )
                 )
             ).scalar_one_or_none()
+
+    source = source or StoredSource(sessionmaker, workspace_id)
 
     entities = classify.find_entities(request.draft)
     message_type = classify.message_type(request.draft)
@@ -243,12 +261,16 @@ async def run_check(
                 nudge = Nudge(
                     check_id=check.id,
                     kind=c.kind,
-                    text=c.text,
-                    insert_text=c.insert_text or None,
-                    # Pointers only: the statement lives in facts (and goes when they do).
-                    evidence=[
-                        {"fact_id": str(e.fact_id), "permalink": e.permalink} for e in c.evidence
-                    ]
+                    # A nudge's wording paraphrases the evidence behind it. With
+                    # an ephemeral source that evidence was never stored, so the
+                    # wording isn't either: the row keeps the kind, the
+                    # confidence and the permalinks, which is all the feedback
+                    # loop and the dashboard need.
+                    text="" if source.ephemeral else c.text,
+                    insert_text=None if source.ephemeral else (c.insert_text or None),
+                    # Pointers only: a stored statement lives in facts (and goes
+                    # when they do), a live one was never ours to keep.
+                    evidence=[e.pointer() for e in c.evidence]
                     + [{"checklist": g.field} for g in c.gaps],
                     confidence=c.confidence,
                 )
@@ -277,6 +299,7 @@ async def run_check(
         log.info(
             "check.done",
             status=status,
+            source=source.name,
             message_type=message_type,
             nudges=len(nudges_out),
             latency_ms=latency_ms,
@@ -287,33 +310,39 @@ async def run_check(
     if reason is not None:
         return await save("skipped", [])
 
-    cached = await _cached(redis, cache_key)
-    if cached is not None:
-        cached.latency_ms = int((time.perf_counter() - started) * 1000)
-        return cached
+    # An ephemeral source searches as the person asking, so its results are
+    # theirs alone and a cache keyed by the draft would hand them to the next
+    # person. See check/evidence.py.
+    cacheable = not source.ephemeral
+    if cacheable:
+        cached = await _cached(redis, cache_key)
+        if cached is not None:
+            cached.latency_ms = int((time.perf_counter() - started) * 1000)
+            return cached
 
     gaps = rules.find_gaps(
         request.draft, message_type, entities, has_attachments=request.has_attachments
     )
 
     vector: list[float] | None = None
-    try:
-        [vector] = await llm.embed(settings, [classify.normalize(request.draft)], "query")
-    except llm.LLMError as exc:
-        # Keyword, entity and channel searches still work without it.
-        log.warning("check.embed_failed", error=str(exc))
+    if source.needs_vector:
+        try:
+            [vector] = await llm.embed(settings, [classify.normalize(request.draft)], "query")
+        except llm.LLMError as exc:
+            # Keyword, entity and channel searches still work without it.
+            log.warning("check.embed_failed", error=str(exc))
 
-    async with sessionmaker() as session:
-        evidence = await retrieve.retrieve(
-            session,
-            workspace_id=workspace_id,
-            channel_external_id=request.channel_external_id,
+    evidence = await source.find(
+        EvidenceQuery(
             draft=request.draft,
             entities=entities,
             vector=vector,
+            channel_external_id=request.channel_external_id,
             limit=settings.check_max_evidence,
             now=now,
         )
+    )
+    async with sessionmaker() as session:
         muted = await quiet_kinds(session, workspace_id, request.user_external_id)
 
     if not evidence and not gaps:
@@ -336,7 +365,7 @@ async def run_check(
         )
         result = await save("nudged" if kept else "complete", kept, outcome)
 
-    if result.fallback is None:  # don't cache degraded answers
+    if cacheable and result.fallback is None:  # don't cache degraded answers
         await _cache(redis, cache_key, result, settings.check_cache_seconds)
     return result
 

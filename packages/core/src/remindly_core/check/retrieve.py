@@ -1,4 +1,7 @@
-"""Step 4: find facts from the team's memory that relate to the draft (Discord: stored).
+"""Step 4, for stored memory: facts from the team's memory that relate to the draft.
+
+This is the evidence source behind a Discord check (`StoredSource`). Slack
+searches live instead; see `remindly_api.slack.search`.
 
 Four searches, merged with reciprocal rank fusion (RRF) and a recency decay:
 - meaning: pgvector cosine search with the draft's embedding (when available);
@@ -14,14 +17,14 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import ColumnElement, Select, and_, func, or_, select, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from remindly_core.check.classify import Entities
+from remindly_core.check.evidence import Evidence, EvidenceQuery
 from remindly_core.models import (
     Channel,
     Fact,
@@ -54,18 +57,6 @@ _STOP = {
 }  # fmt: skip
 
 
-@dataclass(frozen=True)
-class Evidence:
-    fact_id: uuid.UUID
-    kind: FactKind
-    statement: str
-    author: str
-    channel_name: str
-    sent_at: datetime
-    permalink: str | None
-    score: float
-
-
 def permalink(
     platform: Platform, guild: str, channel: str, thread: str | None, message: str
 ) -> str | None:
@@ -74,10 +65,14 @@ def permalink(
     return None
 
 
+def meaningful_words(text: str) -> set[str]:
+    """The words worth searching for: three letters or more, no stop words."""
+    return {w.lower() for w in _WORD.findall(text)} - _STOP
+
+
 def keyword_query(draft: str) -> str | None:
     """An OR full-text query of the draft's meaningful words."""
-    words = sorted({w.lower() for w in _WORD.findall(draft)} - _STOP)
-    return " | ".join(words[:30]) or None
+    return " | ".join(sorted(meaningful_words(draft))[:30]) or None
 
 
 def _current(workspace_id: uuid.UUID) -> ColumnElement[bool]:
@@ -230,3 +225,39 @@ async def retrieve(
         )
     evidence.sort(key=lambda e: e.score, reverse=True)
     return evidence[:limit]
+
+
+class StoredSource:
+    """The team's stored memory as an evidence source (Discord).
+
+    Opens its own session: by the time a check searches, the engine has finished
+    with the database and the embedding call has already happened.
+    """
+
+    name = "stored"
+    # Facts are already stored, so a nudge about one may be stored too, and two
+    # people in the same channel see the same memory: results are cacheable.
+    ephemeral = False
+    # pgvector cosine search is one of the four searches below.
+    needs_vector = True
+
+    def __init__(
+        self,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        workspace_id: uuid.UUID,
+    ) -> None:
+        self._sessionmaker = sessionmaker
+        self._workspace_id = workspace_id
+
+    async def find(self, query: EvidenceQuery) -> list[Evidence]:
+        async with self._sessionmaker() as session:
+            return await retrieve(
+                session,
+                workspace_id=self._workspace_id,
+                channel_external_id=query.channel_external_id,
+                draft=query.draft,
+                entities=query.entities,
+                vector=query.vector,
+                limit=query.limit,
+                now=query.now,
+            )

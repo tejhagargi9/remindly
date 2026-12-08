@@ -11,7 +11,8 @@ import pytest
 
 from remindly_core import llm
 from remindly_core.check import classify, judge, rules
-from remindly_core.check.retrieve import Evidence, keyword_query, permalink
+from remindly_core.check.evidence import Evidence
+from remindly_core.check.retrieve import keyword_query, permalink
 from remindly_core.models import FactKind, NudgeKind, Platform
 
 # --- Skip ---------------------------------------------------------------------

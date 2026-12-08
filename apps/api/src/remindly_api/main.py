@@ -18,13 +18,16 @@ from remindly_core import __version__, db, redis_client
 from remindly_core.check import (
     CheckRequest,
     CheckResult,
+    EvidenceSource,
+    EvidenceSourceError,
     WorkspaceNotFound,
     record_feedback,
     run_check,
 )
 from remindly_core.config import Settings, get_settings
+from remindly_core.crypto import TokenCipher
 from remindly_core.discord_links import invite_url
-from remindly_core.models import FeedbackAction
+from remindly_core.models import FeedbackAction, Platform
 from remindly_core.observability import configure_observability, get_logger
 from remindly_core.slack_links import install_url as slack_install_url
 
@@ -131,12 +134,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return RedirectResponse(slack_install_url(settings.public_api_url), status_code=307)
 
+    cipher: TokenCipher | None = None
     if settings.slack_enabled:
+        cipher = TokenCipher.from_settings(settings)
         app.include_router(
-            slack.create_router(slack.build_slack_app(settings, sessionmaker, redis))
+            slack.create_router(slack.build_slack_app(settings, sessionmaker, redis, cipher))
         )
     else:
         log.warning("api.slack_disabled", missing=settings.missing_slack_settings())
+
+    async def evidence_source(body: CheckRequest) -> EvidenceSource | None:
+        """Where this check's evidence comes from.
+
+        None means the engine's default, the workspace's stored memory (Discord).
+        A Slack check searches Slack live as the person who asked, so it needs
+        their token; `build_source` raises when they haven't connected.
+        """
+        if body.platform != Platform.SLACK:
+            return None
+        if cipher is None:
+            raise HTTPException(503, "Slack isn't configured on this server")
+        return await slack.build_source(
+            settings,
+            sessionmaker,
+            cipher,
+            redis,
+            user_id=body.user_external_id,
+            # The workspace's external id is already the key an install is
+            # stored under: the team id, or the enterprise id for an org-wide
+            # install. Either way, passing it here finds the same row.
+            team_id=body.workspace_external_id,
+        )
 
     async def internal_only(
         x_internal_token: Annotated[str | None, Header()] = None,
@@ -161,11 +189,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def check(body: CheckRequest, request: Request) -> CheckResult:
         """Check a draft against the team's memory. The draft is not stored."""
         try:
+            source = await evidence_source(body)
             return await run_check(
-                request.app.state.sessionmaker, settings, body, redis=request.app.state.redis
+                request.app.state.sessionmaker,
+                settings,
+                body,
+                source=source,
+                redis=request.app.state.redis,
             )
         except WorkspaceNotFound as exc:
             raise HTTPException(404, "Remindly isn't installed in this workspace") from exc
+        except EvidenceSourceError as exc:
+            # The person has to act (connect, reconnect, ask an admin). 409 so a
+            # caller can tell this apart from "the check failed".
+            raise HTTPException(409, exc.hint) from exc
 
     @app.post(
         "/internal/nudges/{nudge_id}/feedback",

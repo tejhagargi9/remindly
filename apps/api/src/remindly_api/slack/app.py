@@ -1,7 +1,9 @@
-"""The Slack app: OAuth settings and the listeners Phase 2a needs.
+"""The Slack app: OAuth settings and the listeners.
 
-Phase 2a is install and connect only. `/remindly` answers here so the command
-never looks broken, but the modal, the nudges and the Send button are 2c.
+`/remindly <message>` runs a real check: Slack is searched live with the
+person's own token (`search.SlackLiveSource`) and the nudges come back as a
+private message. The Block Kit modal, the Add buttons and Send-as-you are 2c;
+until then the reply is plain text and the person copies their own message.
 """
 
 from __future__ import annotations
@@ -17,12 +19,22 @@ from slack_bolt.oauth.async_oauth_settings import AsyncOAuthSettings
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from remindly_api.slack.installation_store import PostgresInstallationStore
+from remindly_api.slack.search import source_for
 from remindly_api.slack.state_store import RedisOAuthStateStore
 from remindly_core import slack_installs
+from remindly_core.check import (
+    CheckRequest,
+    CheckResult,
+    EvidenceSourceError,
+    NudgeOut,
+    WorkspaceNotFound,
+    run_check,
+)
+from remindly_core.check.engine import MAX_DRAFT_CHARS
 from remindly_core.config import Settings
 from remindly_core.crypto import TokenCipher
 from remindly_core.db import session_scope
-from remindly_core.models import Platform
+from remindly_core.models import NudgeKind, Platform
 from remindly_core.observability import get_logger
 from remindly_core.slack_links import BOT_SCOPES, USER_SCOPES, install_url
 from remindly_core.workspaces import remove_workspace
@@ -50,10 +62,63 @@ def _reconnect_prompt(settings: Settings, missing: tuple[str, ...]) -> str:
     )
 
 
+USAGE = (
+    "Type your message after the command and Remindly will check it:\n"
+    "`/remindly Deploying the payments retry fix now`"
+)
+
+KIND_LABELS = {
+    NudgeKind.CONFLICT: "Conflicts with",
+    NudgeKind.MISSING_CONTEXT: "Missing context",
+    NudgeKind.OPEN_QUESTION: "Open question",
+    NudgeKind.PROMISE: "Promise",
+    NudgeKind.CHECKLIST: "Usually included",
+}
+# Sources shown per nudge: enough to prove the point, not a wall of links.
+MAX_SOURCES = 2
+
+
+def _source_line(nudge: NudgeOut) -> list[str]:
+    lines = []
+    for e in nudge.evidence[:MAX_SOURCES]:
+        if e.kind == "checklist":
+            lines.append("    _Remindly checklist_")
+            continue
+        who = " in ".join(p for p in (e.author, f"#{e.channel}" if e.channel else None) if p)
+        when = f", {e.sent_at.day} {e.sent_at:%b}" if e.sent_at else ""
+        where = f"<{e.permalink}|jump to message>" if e.permalink else ""
+        lines.append(f"    _{who}{when}_" + (f" · {where}" if where else ""))
+    return lines
+
+
+def render(result: CheckResult) -> str:
+    """The check as a private Slack message. Plain text until the 2c modal."""
+    if result.status == "skipped":
+        return (
+            "That's too short to check. Send it as it is — Remindly only looks "
+            "at messages with something in them."
+        )
+    if not result.nudges:
+        return (
+            "*Nothing missing.* Remindly checked your draft against what your "
+            "team has said and found nothing to add."
+        )
+    lines = ["*Before you send that:*"]
+    for nudge in result.nudges:
+        label = KIND_LABELS.get(nudge.kind, "Worth adding")
+        lines.append(f"*{label}* — {nudge.text}")
+        lines += _source_line(nudge)
+        if nudge.insert_text:
+            lines.append(f"    Suggested: `{nudge.insert_text}`")
+    lines.append("_Nothing from Slack was stored. Edit your message and send it yourself._")
+    return "\n".join(lines)
+
+
 def build_slack_app(
     settings: Settings,
     sessionmaker: async_sessionmaker[AsyncSession],
     redis: Redis,
+    cipher: TokenCipher | None = None,
 ) -> AsyncApp:
     """Build the Bolt app. Caller must have checked `settings.slack_enabled`."""
     missing = settings.missing_slack_settings()
@@ -62,7 +127,7 @@ def build_slack_app(
     assert settings.slack_client_secret is not None  # narrowed by the check above
     assert settings.slack_signing_secret is not None
 
-    cipher = TokenCipher.from_settings(settings)
+    cipher = cipher or TokenCipher.from_settings(settings)
     store = PostgresInstallationStore(sessionmaker, cipher)
 
     oauth_settings = AsyncOAuthSettings(
@@ -90,7 +155,7 @@ def build_slack_app(
         raise_error_for_unhandled_request=False,
     )
 
-    _register_listeners(app, settings, sessionmaker, cipher)
+    _register_listeners(app, settings, sessionmaker, redis, cipher)
     return app
 
 
@@ -98,12 +163,17 @@ def _register_listeners(
     app: AsyncApp,
     settings: Settings,
     sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
     cipher: TokenCipher,
 ) -> None:
     @app.command("/remindly")
     async def handle_remindly(
-        ack: AsyncAck, respond: AsyncRespond, context: AsyncBoltContext
+        ack: AsyncAck,
+        respond: AsyncRespond,
+        command: dict[str, Any],
+        context: AsyncBoltContext,
     ) -> None:
+        # Ack inside Slack's 3 seconds; the check answers through response_url.
         await ack()
         team_id = context.team_id
         user_id = context.user_id
@@ -141,14 +211,39 @@ def _register_listeners(
             )
             return
 
-        # Phase 2c replaces this with the modal, the nudges and the Send button.
-        await respond(
-            text=(
-                "Your account is connected. Checking drafts arrives in the next "
-                "release — nothing to do here yet."
-            ),
-            response_type="ephemeral",
+        draft = str(command.get("text") or "").strip()
+        if not draft:
+            # 2c opens a modal here, for long or multi-line messages.
+            await respond(text=USAGE, response_type="ephemeral")
+            return
+
+        workspace = _workspace_key(context)
+        if workspace is None or user_id is None:
+            await respond(text=_connect_prompt(settings), response_type="ephemeral")
+            return
+
+        request = CheckRequest(
+            platform=Platform.SLACK,
+            workspace_external_id=workspace,
+            channel_external_id=context.channel_id,
+            channel_name=str(command.get("channel_name") or "") or None,
+            user_external_id=user_id,
+            draft=draft[:MAX_DRAFT_CHARS],
         )
+        source = source_for(settings, redis, token=token.token, who=f"{workspace}:{user_id}")
+        try:
+            result = await run_check(sessionmaker, settings, request, source=source, redis=redis)
+        except EvidenceSourceError as exc:
+            # The search can't run as them: say what to do, don't claim the
+            # draft is fine.
+            log.info("slack.check_unavailable", reason=exc.reason, user_id=user_id)
+            await respond(text=exc.hint, response_type="ephemeral")
+            return
+        except WorkspaceNotFound:
+            await respond(text=_connect_prompt(settings), response_type="ephemeral")
+            return
+
+        await respond(text=render(result), response_type="ephemeral")
 
     @app.event("app_uninstalled")
     async def handle_uninstalled(context: AsyncBoltContext) -> None:

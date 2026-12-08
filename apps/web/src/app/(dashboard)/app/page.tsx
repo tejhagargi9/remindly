@@ -30,7 +30,7 @@ import { duration, percent, RANGES } from "@/lib/dashboard-format";
 
 type State =
   | { status: "loading" }
-  | { status: "signed-out"; reason?: string }
+  | { status: "signed-out"; reason?: string; cookieBlocked?: boolean }
   | { status: "error"; message: string }
   | { status: "ready"; me: Me; data: Overview };
 
@@ -45,9 +45,14 @@ export default function DashboardPage() {
       setState({ status: "ready", me, data });
     } catch (e) {
       if (e instanceof SignedOut) {
-        const reason =
-          new URLSearchParams(window.location.search).get("error") ?? undefined;
-        setState({ status: "signed-out", reason });
+        const params = new URLSearchParams(window.location.search);
+        // The API says a session was created, yet it won't authenticate us:
+        // the cookie was set and the browser declined to send it back.
+        setState({
+          status: "signed-out",
+          reason: params.get("error") ?? undefined,
+          cookieBlocked: params.get("signed_in") === "1",
+        });
       } else {
         setState({
           status: "error",
@@ -61,7 +66,8 @@ export default function DashboardPage() {
     void load(days);
   }, [days, load]);
 
-  if (state.status === "signed-out") return <SignIn reason={state.reason} />;
+  if (state.status === "signed-out")
+    return <SignIn reason={state.reason} cookieBlocked={state.cookieBlocked} />;
 
   return (
     <>
@@ -94,8 +100,14 @@ export default function DashboardPage() {
 
         {state.status === "error" ? (
           <div className="rounded-2xl border border-border bg-canvas p-6">
-            <h1 className="text-[0.95rem] font-semibold text-fg">{state.message}</h1>
-            <Button variant="outline" className="mt-4" onClick={() => void load(days)}>
+            <h1 className="text-[0.95rem] font-semibold text-fg">
+              {state.message}
+            </h1>
+            <Button
+              variant="outline"
+              className="mt-4"
+              onClick={() => void load(days)}
+            >
               <RefreshCw aria-hidden />
               Try again
             </Button>
@@ -128,11 +140,13 @@ function Ready({
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-fg">{data.workspace}</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-fg">
+            {data.workspace}
+          </h1>
           <p className="mt-1 text-sm text-subtle">
             {data.members_connected}{" "}
-            {data.members_connected === 1 ? "person has" : "people have"} connected their
-            Slack account.
+            {data.members_connected === 1 ? "person has" : "people have"}{" "}
+            connected their Slack account.
           </p>
         </div>
         {/* Filters in one row above the charts. */}
@@ -194,10 +208,12 @@ function Ready({
 function Empty({ days }: { days: number }) {
   return (
     <div className="rounded-2xl border border-border bg-canvas p-8 text-center">
-      <h2 className="text-[0.95rem] font-semibold text-fg">Nothing in the last {days} days</h2>
+      <h2 className="text-[0.95rem] font-semibold text-fg">
+        Nothing in the last {days} days
+      </h2>
       <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-subtle">
-        Run <code className="text-fg">/remindly</code> in Slack before you post something, and
-        what it finds will show up here.
+        Run <code className="text-fg">/remindly</code> in Slack before you post
+        something, and what it finds will show up here.
       </p>
     </div>
   );

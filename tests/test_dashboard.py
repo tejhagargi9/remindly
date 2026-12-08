@@ -292,8 +292,8 @@ def test_signing_in_lands_on_the_dashboard(app_url: str, path: str, expected: st
     settings = Settings(
         environment="test", _env_file=None, public_app_url=app_url, dashboard_path=path
     )
-    assert auth._landing(settings) == expected
-    assert auth._landing(settings, error="not_installed") == f"{expected[:-1]}/?error=not_installed"
+    assert auth._landing(settings) == f"{expected}?signed_in=1"
+    assert auth._landing(settings, error="not_installed") == f"{expected}?error=not_installed"
 
 
 def test_the_identity_comes_from_inside_the_id_token(dash_settings: Settings) -> None:

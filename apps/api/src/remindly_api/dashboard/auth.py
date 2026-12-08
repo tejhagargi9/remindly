@@ -54,10 +54,17 @@ def redirect_uri(settings: Settings) -> str:
 
 
 def _landing(settings: Settings, *, error: str | None = None) -> str:
-    """The dashboard page. An error rides along as ?error= for it to explain."""
+    """The dashboard page. An error rides along as ?error= for it to explain.
+
+    On success it carries ?signed_in=1, which says only that a session was
+    created. If the dashboard then gets a 401 it knows the cookie never came
+    back — a blocked third-party cookie, rather than someone who never signed
+    in — and the two look identical without it.
+    """
     base = settings.public_app_url.rstrip("/") + "/" + settings.dashboard_path.strip("/")
     base = base.rstrip("/") or settings.public_app_url.rstrip("/")
-    return f"{base}/?{urlencode({'error': error})}" if error else base + "/"
+    query = urlencode({"error": error} if error else {"signed_in": "1"})
+    return f"{base}/?{query}"
 
 
 async def exchange(settings: Settings, code: str) -> dict[str, Any]:

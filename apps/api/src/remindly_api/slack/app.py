@@ -58,6 +58,10 @@ def build_slack_app(
         redirect_uri=f"{settings.public_api_url.rstrip('/')}{REDIRECT_PATH}",
         install_path=INSTALL_PATH,
         redirect_uri_path=REDIRECT_PATH,
+        # Back to the website, which says what to do next. Without this people
+        # land on Bolt's default "Installation successful!" page: a dead end
+        # that doesn't mention the slash command they came here for.
+        success_url=f"{settings.public_app_url.rstrip('/')}/connected",
         # Straight to Slack's consent screen: the website's "Add to Slack"
         # button shouldn't land on a second button.
         install_page_rendering_enabled=False,

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { site } from "@/lib/site";
 import { InstallButtons } from "./install-buttons";
 import { Wordmark } from "./wordmark";
 
@@ -6,6 +7,8 @@ const links = [
   { href: "/#how-it-works", label: "How it works" },
   { href: "/#install", label: "Install" },
   { href: "/security", label: "Security" },
+  // Someone who installed last week shouldn't have to remember a subdomain.
+  { href: site.dashboardUrl, label: "Dashboard" },
 ];
 
 export function SiteHeader() {

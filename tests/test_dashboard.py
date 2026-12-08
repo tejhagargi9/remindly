@@ -24,7 +24,7 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from remindly_api.dashboard import auth
+from remindly_api.dashboard import auth, discord_auth
 from remindly_api.dashboard import routes as dashboard_routes
 from remindly_core import dashboard, redis_client, sessions
 from remindly_core.config import Settings
@@ -923,3 +923,33 @@ async def test_signing_in_again_restates_that_platform_only(
     # The server they left is gone; the Slack workspace is untouched.
     assert set(session.workspace_ids) == {joined, slack}
     assert not session.may_view(left)
+
+
+async def test_finding_your_discord_servers_runs_on_postgres(
+    sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    """The query itself, against a real database.
+
+    It was written with a DISTINCT ordered by a column it didn't select,
+    which SQLAlchemy builds happily and Postgres refuses — so the only place
+    it could fail was in front of somebody signing in.
+    """
+    yes = await make_workspace(
+        sessionmaker, team="G1", name="Zeta", platform=Platform.DISCORD, installed_by="D1"
+    )
+    also = await make_workspace(
+        sessionmaker, team="G2", name="Alpha", platform=Platform.DISCORD, installed_by="D1"
+    )
+    # Remindly isn't installed here, and this one is Slack: neither counts.
+    await make_workspace(
+        sessionmaker,
+        team="G3",
+        name="Gone",
+        platform=Platform.DISCORD,
+        installed=False,
+    )
+    await make_workspace(sessionmaker, team="T9", name="Acme")
+
+    found = await discord_auth._installed_guilds(sessionmaker, ["G1", "G2", "G3", "T9"])
+    assert found == [also, yes]  # by name: Alpha, then Zeta
+    assert await discord_auth._installed_guilds(sessionmaker, []) == []

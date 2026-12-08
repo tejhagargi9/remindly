@@ -174,7 +174,10 @@ async def _installed_guilds(
     async with sessionmaker() as db:
         rows = (
             await db.execute(
-                select(Workspace.id)
+                # Name is selected as well as ordered by: Postgres rejects a
+                # DISTINCT whose ORDER BY isn't in the select list. A guild
+                # with two install rows would otherwise appear twice.
+                select(Workspace.id, Workspace.name)
                 .join(Install, Install.workspace_id == Workspace.id)
                 .where(
                     Workspace.platform == Platform.DISCORD,

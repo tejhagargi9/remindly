@@ -39,11 +39,17 @@ NOT_USEFUL_ACTION = "remindly_not_useful"
 RECHECK_ACTION = "remindly_recheck"
 
 TITLE = "Remindly"
-# Slack's own limits.
-MAX_TITLE = 24
+# Slack's own limits. Going over any of them is not a cut-off string but a
+# rejected view: the modal simply never opens.
+MAX_TITLE = 24  # title, submit and close
 MAX_SECTION = 3000
 MAX_METADATA = 3000
 MAX_BUTTON_VALUE = 2000
+MAX_BLOCKS = 100
+# A plain_text_input takes `max_length` of at most 3000, which is less than a
+# draft may be (MAX_DRAFT_CHARS). The check still sees the whole thing; it is
+# the box that can't hold more.
+MAX_BOX_CHARS = min(3000, MAX_DRAFT_CHARS)
 
 KIND_LABELS = {
     NudgeKind.CONFLICT: "Conflicts with",
@@ -107,11 +113,11 @@ def draft_block(text: str, revision: int = 0) -> Block:
         "type": "plain_text_input",
         "action_id": DRAFT_ACTION,
         "multiline": True,
-        "max_length": MAX_DRAFT_CHARS,
+        "max_length": MAX_BOX_CHARS,
         "placeholder": _plain("What you're about to post"),
     }
     if text:  # Slack rejects an empty initial_value
-        element["initial_value"] = text[:MAX_DRAFT_CHARS]
+        element["initial_value"] = text[:MAX_BOX_CHARS]
     return {
         "type": "input",
         "block_id": f"{DRAFT_BLOCK}:{revision}",
@@ -266,12 +272,14 @@ def result_view(
         },
         context(PRIVACY_NOTE),
     ]
-    where = f" to #{channel_name}" if channel_name else ""
+    # Slack cuts a button label at 24 characters, and "Send to #engineering-pla"
+    # reads like a bug: name the channel only when the whole thing fits.
+    named = f"Send to #{channel_name}" if channel_name else ""
     return _modal(
         SEND_CALLBACK,
         blocks,
         private_metadata=metadata(channel_id, channel_name),
-        submit=f"Send{where}"[:MAX_TITLE],
+        submit=named if 0 < len(named) <= MAX_TITLE else "Send",
         close="Cancel",
     )
 

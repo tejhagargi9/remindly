@@ -127,6 +127,16 @@ def test_send_still_works_without_a_channel_name() -> None:
     assert view["submit"]["text"] == "Send"
 
 
+def test_a_long_channel_name_is_dropped_rather_than_chopped() -> None:
+    """Slack cuts the label at 24 characters; "Send to #engineering-pla" is worse
+    than "Send"."""
+    view = views.result_view(
+        DRAFT, result(), channel_id="C1", channel_name="engineering-platform-team"
+    )
+    assert view["submit"]["text"] == "Send"
+    assert len(view["submit"]["text"]) <= views.MAX_TITLE
+
+
 def test_a_suggestion_gets_an_add_button_carrying_it() -> None:
     suggestion = "Environment: staging"
     item = nudge(insert=suggestion)
@@ -657,3 +667,50 @@ async def test_a_member_who_has_not_connected_is_asked_to(migrated_db: str) -> N
 async def test_a_slack_check_without_slack_configured_is_unavailable(migrated_db: str) -> None:
     settings = Settings(environment="test", _env_file=None, database_url=migrated_db)
     assert (await _post(settings, SLACK_CHECK)).status_code == 503
+
+
+# --- Slack's limits ----------------------------------------------------------
+
+
+def crowded_view() -> dict[str, Any]:
+    """The biggest view Remindly can produce: a long draft and full nudges."""
+    nudges = [
+        nudge(
+            text="x" * 400,
+            insert="y" * 300,
+            evidence=[PROOF, PROOF, PROOF],
+        )
+        for _ in range(5)
+    ]
+    return views.result_view(
+        "d" * 5000,
+        result(nudges=nudges),
+        channel_id="C1",
+        channel_name="a-very-long-channel-name-indeed",
+    )
+
+
+def test_the_biggest_view_still_fits_what_slack_accepts() -> None:
+    """Over any of these Slack rejects the view outright: the modal never opens."""
+    view = crowded_view()
+    assert len(view["blocks"]) <= views.MAX_BLOCKS
+    assert len(view["private_metadata"]) <= views.MAX_METADATA
+    for key in ("title", "submit", "close"):
+        assert len(view[key]["text"]) <= views.MAX_TITLE, key
+    assert len(view["callback_id"]) <= 255
+
+    for block in view["blocks"]:
+        if block.get("type") == "section":
+            assert len(block["text"]["text"]) <= views.MAX_SECTION
+        for element in block.get("elements", []):
+            if element.get("type") == "button":
+                assert len(element["value"]) <= views.MAX_BUTTON_VALUE
+                assert len(element["text"]["text"]) <= 75
+            assert len(str(element.get("action_id", ""))) <= 255
+
+
+def test_the_message_box_never_asks_for_more_than_slack_allows() -> None:
+    """`max_length` must be 1..3000; 4000 would have the view refused."""
+    element = blocks_of(crowded_view(), "input")[0]["element"]
+    assert 1 <= element["max_length"] <= 3000
+    assert len(element["initial_value"]) <= element["max_length"]

@@ -1,0 +1,401 @@
+"""The Block Kit surfaces for `/remindly`, and the pure functions behind them.
+
+Everything here builds or reads a view; nothing calls Slack. That keeps the
+interesting decisions unit-testable, the way the Discord side keeps `render`
+and `final_text` pure.
+
+**Where the state lives.** Slack hands a modal back on every interaction, so the
+view *is* the state: your message sits in an input block and comes back in
+`view.state.values`, and each nudge's suggestion rides in its button's `value`.
+Nothing is kept on the server between clicks. That isn't only convenient — a
+Slack check's nudges are never stored (see `remindly_core.check.evidence`), so
+there would be nothing to read back even if we wanted to, and a Redis copy would
+quietly break the promise the privacy page makes.
+
+`private_metadata` therefore carries only where the message is going: a channel
+id and name, which are not content.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from remindly_core.check import CheckResult, EvidenceOut, NudgeOut
+from remindly_core.check.engine import MAX_DRAFT_CHARS
+from remindly_core.models import NudgeKind
+
+Block = dict[str, Any]
+View = dict[str, Any]
+
+# Callback ids (which modal came back) and action ids (which button was pressed).
+DRAFT_CALLBACK = "remindly_draft"
+SEND_CALLBACK = "remindly_send"
+DRAFT_BLOCK = "remindly_draft_block"
+DRAFT_ACTION = "remindly_draft_text"
+ADD_ACTION = "remindly_add"
+NOT_USEFUL_ACTION = "remindly_not_useful"
+RECHECK_ACTION = "remindly_recheck"
+
+TITLE = "Remindly"
+# Slack's own limits.
+MAX_TITLE = 24
+MAX_SECTION = 3000
+MAX_METADATA = 3000
+MAX_BUTTON_VALUE = 2000
+
+KIND_LABELS = {
+    NudgeKind.CONFLICT: "Conflicts with",
+    NudgeKind.MISSING_CONTEXT: "Missing context",
+    NudgeKind.OPEN_QUESTION: "Open question",
+    NudgeKind.PROMISE: "Promise",
+    NudgeKind.CHECKLIST: "Usually included",
+}
+# Sources shown per nudge: enough to prove the point, not a wall of links.
+MAX_SOURCES = 2
+
+PRIVACY_NOTE = (
+    "Only you can see this. Nothing is posted until you press Send, and nothing "
+    "from Slack is stored."
+)
+
+# A blank in a suggestion, e.g. "Environment: <staging/production>".
+_PLACEHOLDER = re.compile(r"<([^<>\n]{1,45})>")
+
+
+def placeholders(text: str) -> list[str]:
+    """The blanks in a suggestion, in order, without repeats."""
+    return list(dict.fromkeys(_PLACEHOLDER.findall(text)))
+
+
+def append_suggestion(draft: str, suggestion: str) -> str:
+    """A suggestion goes on its own line at the end, and never twice."""
+    suggestion = suggestion.strip()
+    if not suggestion or suggestion in draft:
+        return draft
+    return f"{draft.rstrip()}\n{suggestion}"
+
+
+# --- Small builders ----------------------------------------------------------
+
+
+def _text(text: str, kind: str = "mrkdwn") -> dict[str, str]:
+    return {"type": kind, "text": text[:MAX_SECTION]}
+
+
+def _plain(text: str, limit: int = 150) -> dict[str, Any]:
+    return {"type": "plain_text", "text": text[:limit], "emoji": True}
+
+
+def section(text: str) -> Block:
+    return {"type": "section", "text": _text(text)}
+
+
+def context(text: str) -> Block:
+    return {"type": "context", "elements": [_text(text)]}
+
+
+def draft_block(text: str, revision: int = 0) -> Block:
+    """The message itself, editable in place.
+
+    The block id carries a revision because Slack keeps whatever the person has
+    typed when a view is updated: a new id is what makes a changed
+    `initial_value` actually show up.
+    """
+    element: dict[str, Any] = {
+        "type": "plain_text_input",
+        "action_id": DRAFT_ACTION,
+        "multiline": True,
+        "max_length": MAX_DRAFT_CHARS,
+        "placeholder": _plain("What you're about to post"),
+    }
+    if text:  # Slack rejects an empty initial_value
+        element["initial_value"] = text[:MAX_DRAFT_CHARS]
+    return {
+        "type": "input",
+        "block_id": f"{DRAFT_BLOCK}:{revision}",
+        "label": _plain("Your message"),
+        "element": element,
+    }
+
+
+def source_line(evidence: EvidenceOut) -> str:
+    if evidence.kind == "checklist":
+        return "Remindly checklist"
+    who = " in ".join(
+        p for p in (evidence.author, f"#{evidence.channel}" if evidence.channel else None) if p
+    )
+    when = f", {evidence.sent_at.day} {evidence.sent_at:%b}" if evidence.sent_at else ""
+    line = f"{who}{when}" if who else "Team memory"
+    if evidence.permalink:
+        line += f" · <{evidence.permalink}|jump to message>"
+    return line
+
+
+def nudge_blocks(index: int, nudge: NudgeOut) -> list[Block]:
+    """One nudge: what it says, where it came from, and what you can do about it."""
+    label = KIND_LABELS.get(nudge.kind, "Worth adding")
+    blocks: list[Block] = [section(f"*{label}* — {nudge.text}")]
+
+    sources = [source_line(e) for e in nudge.evidence[:MAX_SOURCES]]
+    if sources:
+        blocks.append(context("\n".join(sources)))
+
+    buttons: list[Block] = []
+    if nudge.insert_text:
+        buttons.append(
+            {
+                "type": "button",
+                "action_id": f"{ADD_ACTION}:{index}",
+                "text": _plain("Add"),
+                "value": json.dumps({"nudge": str(nudge.id), "insert": nudge.insert_text})[
+                    :MAX_BUTTON_VALUE
+                ],
+            }
+        )
+    buttons.append(
+        {
+            "type": "button",
+            "action_id": f"{NOT_USEFUL_ACTION}:{index}",
+            "text": _plain("Not useful"),
+            "value": json.dumps({"nudge": str(nudge.id)}),
+        }
+    )
+    blocks.append({"type": "actions", "block_id": f"nudge:{index}", "elements": buttons})
+    return blocks
+
+
+# --- The views ---------------------------------------------------------------
+
+
+def metadata(channel_id: str | None, channel_name: str | None) -> str:
+    return json.dumps({"c": channel_id or "", "n": channel_name or ""})[:MAX_METADATA]
+
+
+def read_metadata(view: View) -> tuple[str | None, str | None]:
+    try:
+        data = json.loads(view.get("private_metadata") or "{}")
+    except json.JSONDecodeError:
+        return None, None
+    return (data.get("c") or None), (data.get("n") or None)
+
+
+def _modal(
+    callback_id: str,
+    blocks: list[Block],
+    *,
+    private_metadata: str = "",
+    submit: str | None = None,
+    close: str = "Close",
+) -> View:
+    view: View = {
+        "type": "modal",
+        "callback_id": callback_id,
+        "title": _plain(TITLE, MAX_TITLE),
+        "close": _plain(close, MAX_TITLE),
+        "blocks": blocks,
+        "private_metadata": private_metadata,
+    }
+    if submit:
+        view["submit"] = _plain(submit, MAX_TITLE)
+    return view
+
+
+def loading_view() -> View:
+    """Opened straight away, because a `trigger_id` only lasts a few seconds and
+    a check takes longer than that."""
+    return _modal(
+        DRAFT_CALLBACK,
+        [section("Checking your message against what your team has already said…")],
+        close="Cancel",
+    )
+
+
+def notice_view(text: str) -> View:
+    """Something the person has to do first: connect, reconnect, ask an admin."""
+    return _modal(DRAFT_CALLBACK, [section(text)])
+
+
+def draft_view(channel_id: str | None, channel_name: str | None, draft: str = "") -> View:
+    """`/remindly` with nothing after it: a box to write in, then Check."""
+    return _modal(
+        DRAFT_CALLBACK,
+        [
+            draft_block(draft),
+            context("Remindly checks it against what your team has said. Nothing is posted yet."),
+        ],
+        private_metadata=metadata(channel_id, channel_name),
+        submit="Check",
+        close="Cancel",
+    )
+
+
+def result_view(
+    draft: str,
+    result: CheckResult,
+    *,
+    channel_id: str | None,
+    channel_name: str | None,
+    revision: int = 0,
+) -> View:
+    """The check: your message, what it's missing, and Send when you're happy."""
+    if result.status == "skipped":
+        headline = "That's a quick one — nothing to check. Send it when you're ready."
+    elif not result.nudges:
+        headline = "*Nothing missing.* Remindly found nothing your team would need added."
+    else:
+        count = len(result.nudges)
+        headline = f"*Remindly found {count} thing{'s' if count > 1 else ''} to check.*"
+
+    blocks: list[Block] = [draft_block(draft, revision), section(headline)]
+    for index, nudge in enumerate(result.nudges):
+        blocks += nudge_blocks(index, nudge)
+    blocks += [
+        {
+            "type": "actions",
+            "block_id": "remindly_tools",
+            "elements": [
+                {
+                    "type": "button",
+                    "action_id": RECHECK_ACTION,
+                    "text": _plain("Check again"),
+                    "value": "recheck",
+                }
+            ],
+        },
+        context(PRIVACY_NOTE),
+    ]
+    where = f" to #{channel_name}" if channel_name else ""
+    return _modal(
+        SEND_CALLBACK,
+        blocks,
+        private_metadata=metadata(channel_id, channel_name),
+        submit=f"Send{where}"[:MAX_TITLE],
+        close="Cancel",
+    )
+
+
+# --- Reading and editing a view that came back -------------------------------
+
+
+def draft_from_view(view: View) -> str:
+    """What's in the message box right now, including anything they typed."""
+    values = (view.get("state") or {}).get("values") or {}
+    for block_id, actions in values.items():
+        if block_id.startswith(DRAFT_BLOCK):
+            return str((actions.get(DRAFT_ACTION) or {}).get("value") or "").strip()
+    return ""
+
+
+def _revision(blocks: list[Block]) -> int:
+    for block in blocks:
+        block_id = str(block.get("block_id") or "")
+        if block_id.startswith(DRAFT_BLOCK):
+            _, _, number = block_id.partition(":")
+            return int(number) if number.isdigit() else 0
+    return 0
+
+
+def with_draft(view: View, draft: str) -> View:
+    """The same view with a new message in the box.
+
+    The rest of the view is reused exactly as Slack sent it, which is how the
+    nudges survive without being stored anywhere.
+    """
+    blocks = [dict(b) for b in view.get("blocks") or []]
+    revision = _revision(blocks) + 1
+    for i, block in enumerate(blocks):
+        if str(block.get("block_id") or "").startswith(DRAFT_BLOCK):
+            blocks[i] = draft_block(draft, revision)
+            break
+    return rebuild(view, blocks)
+
+
+def mark_button(view: View, action_id: str, label: str, *, style: str | None = None) -> View:
+    """Flip a button to say what happened ("Added", "Noted")."""
+    blocks = [dict(b) for b in view.get("blocks") or []]
+    for i, block in enumerate(blocks):
+        if block.get("type") != "actions":
+            continue
+        elements = [dict(e) for e in block.get("elements") or []]
+        changed = False
+        for j, element in enumerate(elements):
+            if element.get("action_id") == action_id:
+                element["text"] = _plain(label)
+                element.pop("style", None)
+                if style:
+                    element["style"] = style
+                elements[j] = element
+                changed = True
+        if changed:
+            blocks[i] = {**block, "elements": elements}
+    return rebuild(view, blocks)
+
+
+def rebuild(view: View, blocks: list[Block]) -> View:
+    """A view Slack will accept back: only the fields `views.update` allows."""
+    out: View = {
+        "type": "modal",
+        "callback_id": view.get("callback_id") or SEND_CALLBACK,
+        "title": view.get("title") or _plain(TITLE, MAX_TITLE),
+        "blocks": blocks,
+        "private_metadata": view.get("private_metadata") or "",
+    }
+    for key in ("submit", "close"):
+        if view.get(key):
+            out[key] = view[key]
+    return out
+
+
+__all__ = [
+    "ADD_ACTION",
+    "DRAFT_ACTION",
+    "DRAFT_BLOCK",
+    "DRAFT_CALLBACK",
+    "NOT_USEFUL_ACTION",
+    "RECHECK_ACTION",
+    "SEND_CALLBACK",
+    "append_suggestion",
+    "draft_block_id",
+    "draft_from_view",
+    "draft_view",
+    "keep_typing",
+    "loading_view",
+    "mark_button",
+    "metadata",
+    "next_revision",
+    "notice_view",
+    "placeholders",
+    "read_metadata",
+    "rebuild",
+    "result_view",
+    "source_line",
+    "with_draft",
+]
+
+
+def draft_block_id(view: View) -> str:
+    """The id of the message box in this view, for attaching an inline error."""
+    for block in view.get("blocks") or []:
+        block_id = str(block.get("block_id") or "")
+        if block_id.startswith(DRAFT_BLOCK):
+            return block_id
+    values = (view.get("state") or {}).get("values") or {}
+    for key in values:
+        if str(key).startswith(DRAFT_BLOCK):
+            return str(key)
+    return f"{DRAFT_BLOCK}:0"
+
+
+def next_revision(view: View) -> int:
+    return _revision([dict(b) for b in view.get("blocks") or []]) + 1
+
+
+def keep_typing(view: View) -> View:
+    """The view as it stands, with whatever has been typed kept.
+
+    Every `views.update` redraws the box from `initial_value`, so an edit that
+    hasn't been submitted is lost unless it is written back first.
+    """
+    return with_draft(view, draft_from_view(view))

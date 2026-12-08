@@ -26,7 +26,7 @@ Remindly is an AI teammate for **Discord** and **Slack**. It remembers what your
 | Platform | How you use it | Memory | Status |
 |---|---|---|---|
 | **Discord** | Type `/remindly message: <your text>` in the chat box (or `/remindly` alone for a popup), then get a private reply with nudges and Add / Copy / Post buttons | Stored: bot reads channel history (Message Content intent), honours edits and deletes | 🟢 V0.1 |
-| **Slack** | `/remindly` or shortcut opens a modal with nudges, Add and Send (posts as you) | Live: Slack's Real-time Search API at check time. **Nothing from Slack is stored.** | 🟡 V0.5 |
+| **Slack** | `/remindly` opens a modal with nudges, Add and Send (posts as you) | Live: Slack's Real-time Search API at check time. **Nothing from Slack is stored.** | 🟡 V0.5 |
 | GitHub | Extra memory source (PRs, reviews) | Stored | Later |
 | Teams, Outlook, Telegram, Google Chat, Mattermost, WhatsApp | — | — | Later |
 
@@ -137,7 +137,7 @@ Slack only talks to HTTPS URLs, so local development needs a tunnel to your API.
 
 4. **Restart the API**, then open `http://localhost:8000/install/slack` and approve the install. That one link does both jobs: it installs Remindly for the workspace and connects your own account.
 
-5. Run `/remindly <your message>` in a channel. Remindly searches Slack live as you, checks the draft and replies privately with what it is missing. The reply is plain text for now: the modal, the Add buttons and Send-as-you arrive with the rest of V0.5.
+5. Run `/remindly <your message>` in a channel, or `/remindly` on its own for a box to write in. A modal opens with your message, what it's missing, an **Add** button per suggestion, **Check again**, and **Send**, which posts it as you.
 
 6. **For production**, set `PUBLIC_API_URL=https://api.remindly.space` and use the manifest's own URLs. Nothing else changes.
 
@@ -151,6 +151,10 @@ Two things follow from the evidence being live and per-person, and the engine en
 - **No nudge text is written down.** A nudge's wording paraphrases what the search found, so for Slack the stored row keeps the kind, the confidence and a permalink and nothing more. That is all the feedback loop and the dashboard need, and it keeps "nothing from Slack is stored" true of the database as well as the search.
 
 If Slack's search is unavailable for a workspace or the person's token no longer carries the scopes, the check says so and what to do about it instead of reporting a clean draft.
+
+**The modal keeps its own state.** Slack hands the whole view back on every click, so your message lives in the input block and each suggestion rides in its button's `value` (`apps/api/src/remindly_api/slack/views.py`). Nothing is held on the server between clicks, which is forced rather than chosen: a Slack check's nudges are never stored, so there would be nothing to read back, and a Redis copy would quietly undo the promise above. `private_metadata` carries only the channel id and name.
+
+Two details that follow from Slack's own rules. A `trigger_id` expires in about three seconds and a check takes longer, so the modal opens first and is filled in afterwards. And a suggestion with a blank in it (`Environment: <staging/production>`) goes into the box as-is rather than opening a second dialog, because the box is editable right there — **Send** then refuses until the blanks are filled, which also stops Slack rendering the leftover `<…>` as a broken link.
 
 ## Environment variables
 
@@ -196,7 +200,8 @@ Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cos
 - [x] **Phase 1d (`/remindly`):** private nudges with sources; Add / Add all / Not useful / Copy / Edit buttons; one-click "Post" as the user via a channel webhook (Copy instead when Manage Webhooks is off)
 - [x] **Phase 2a (Slack install):** app manifest, OAuth install and per-member connect in one flow, tokens encrypted at rest, Redis-backed single-use OAuth state, uninstall and token-revocation handling, Enterprise Grid keys
 - [x] **Phase 2b (Slack live search):** the check engine takes a pluggable evidence source; Slack's `assistant.search.context` searched as the person, merged with the same rank fusion and recency decay, paced under Slack's per-member limit, never cached and never stored; `/remindly <message>` replies with real nudges
-- [ ] **V0.5 (Slack):** Block Kit modal, Add + Send as user, dashboard
+- [x] **Phase 2c (Slack `/remindly`):** Block Kit modal opened inside the `trigger_id` window, your message editable in place, Add / Not useful / Check again, and Send that posts as you with your own token; the view carries its own state, so nothing is kept server-side
+- [ ] **V0.5 (Slack):** dashboard
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch
 - [ ] **Later:** GitHub source, Slack Marketplace, Microsoft Teams, Outlook, Telegram, WhatsApp
 

@@ -75,12 +75,14 @@ def text_of(view: dict[str, Any]) -> str:
 
 
 def buttons_of(view: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {
-        str(e.get("action_id")): e
-        for b in view["blocks"]
-        if b.get("type") == "actions"
-        for e in b.get("elements", [])
-    }
+    """Every button, wherever it sits: an actions row or a section accessory."""
+    found: dict[str, dict[str, Any]] = {}
+    candidates = [e for b in view["blocks"] for e in b.get("elements", [])]
+    candidates += [b["accessory"] for b in view["blocks"] if isinstance(b.get("accessory"), dict)]
+    for element in candidates:
+        if element.get("type") == "button":  # a context block's elements are text
+            found[str(element["action_id"])] = element
+    return found
 
 
 def sent_back(view: dict[str, Any], typed: str | None = None) -> dict[str, Any]:
@@ -146,19 +148,29 @@ def test_a_suggestion_gets_an_add_button_carrying_it() -> None:
     assert json.loads(button["value"]) == {"nudge": str(item.id), "insert": suggestion}
 
 
-def test_a_nudge_with_nothing_to_insert_has_no_add_button() -> None:
+def test_a_nudge_with_nothing_to_insert_has_no_button_at_all() -> None:
     view = views.result_view(
         DRAFT, result(nudges=[nudge(insert="")]), channel_id="C1", channel_name="eng"
     )
-    assert f"{views.ADD_ACTION}:0" not in buttons_of(view)
-    assert f"{views.NOT_USEFUL_ACTION}:0" in buttons_of(view)  # still dismissable
+    assert buttons_of(view).keys() == {views.RECHECK_ACTION}
 
 
-def test_every_nudge_can_be_called_not_useful() -> None:
-    nudges = [nudge(), nudge(text="Second"), nudge(text="Third")]
+def test_a_nudge_is_two_blocks_and_the_whole_check_stays_short() -> None:
+    """Three nudges used to take eleven blocks and a scroll."""
+    nudges = [nudge(insert=f"n{i}") for i in range(3)]
     view = views.result_view(DRAFT, result(nudges=nudges), channel_id="C1", channel_name="eng")
-    for i in range(3):
-        assert f"{views.NOT_USEFUL_ACTION}:{i}" in buttons_of(view)
+    # box, headline, 3 x (nudge + sources), tools, privacy
+    assert len(view["blocks"]) == 10
+    assert all(b.get("type") != "actions" for b in view["blocks"][:-2])
+
+
+def test_add_sits_beside_the_nudge_rather_than_under_it() -> None:
+    view = views.result_view(
+        DRAFT, result(nudges=[nudge(insert="x")]), channel_id="C1", channel_name="eng"
+    )
+    [head] = [b for b in view["blocks"] if b.get("accessory")]
+    assert head["type"] == "section"
+    assert head["accessory"]["action_id"] == f"{views.ADD_ACTION}:0"
 
 
 @pytest.mark.parametrize(
@@ -473,28 +485,6 @@ async def test_adding_the_same_thing_twice_does_not_duplicate_it(
     assert text.count("Environment: staging") == 1
 
 
-async def test_not_useful_marks_the_nudge_and_records_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    command = handlers(monkeypatch)
-    client = FakeSlack()
-    item = nudge()
-    view = sent_back(
-        views.result_view(DRAFT, result(nudges=[item]), channel_id="C1", channel_name="eng"),
-        "still being written",
-    )
-    action = {
-        "action_id": f"{views.NOT_USEFUL_ACTION}:0",
-        "value": json.dumps({"nudge": str(item.id)}),
-    }
-    await command.on_not_useful(action, {"view": view}, client)  # type: ignore[arg-type]
-
-    [updated] = client.updated
-    assert buttons_of(updated)[f"{views.NOT_USEFUL_ACTION}:0"]["text"]["text"] == "Noted"
-    assert views.draft_from_view(sent_back(updated)) == "still being written"
-    assert command.recorded == [(action["value"], FeedbackAction.NOT_USEFUL)]  # type: ignore[attr-defined]
-
-
 async def test_check_again_runs_on_what_is_in_the_box_now(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -737,3 +727,102 @@ def test_the_message_box_never_asks_for_more_than_slack_allows() -> None:
     element = blocks_of(crowded_view(), "input")[0]["element"]
     assert 1 <= element["max_length"] <= 3000
     assert len(element["initial_value"]) <= element["max_length"]
+
+
+# --- What happens to a nudge nobody pressed -----------------------------------
+
+
+def test_the_view_remembers_which_nudges_are_still_unanswered() -> None:
+    nudges = [nudge(insert="one"), nudge(text="Second")]
+    view = views.result_view(DRAFT, result(nudges=nudges), channel_id="C1", channel_name="eng")
+    assert views.shown_nudges(view) == [str(n.id) for n in nudges]
+    assert views.added_nudges(view) == []
+    # Ids only: nothing the team wrote goes into metadata.
+    assert "Second" not in view["private_metadata"]
+
+
+def test_adding_one_moves_it_out_of_unanswered() -> None:
+    nudges = [nudge(insert="one"), nudge(text="Second")]
+    view = views.result_view(DRAFT, result(nudges=nudges), channel_id="C1", channel_name="eng")
+    moved = views.mark_added(view, str(nudges[0].id))
+    assert views.shown_nudges(moved) == [str(nudges[1].id)]
+    assert views.added_nudges(moved) == [str(nudges[0].id)]
+    assert views.read_metadata(moved) == ("C1", "eng")  # the channel survives
+
+
+def test_an_unknown_id_changes_nothing() -> None:
+    view = views.result_view(DRAFT, result(nudges=[nudge()]), channel_id="C1", channel_name="eng")
+    assert views.shown_nudges(views.mark_added(view, "not-a-nudge")) == views.shown_nudges(view)
+
+
+async def test_sending_records_the_nudges_you_passed_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No dismiss button: sending without adding is the signal."""
+    command = handlers(monkeypatch)
+    recorded: list[tuple[str, FeedbackAction]] = []
+
+    async def fake_record(nudge_id: str, action: FeedbackAction) -> None:
+        recorded.append((nudge_id, action))
+
+    monkeypatch.setattr(command, "record", fake_record)
+    kept, ignored = nudge(insert="Environment: staging"), nudge(text="Second")
+    view = views.result_view(
+        DRAFT, result(nudges=[kept, ignored]), channel_id="C1", channel_name="eng"
+    )
+    body = {"view": sent_back(views.mark_added(view, str(kept.id)))}
+    await command.on_send(FakeAck(), body, FakeContext())  # type: ignore[arg-type]
+
+    assert recorded == [(str(ignored.id), FeedbackAction.DISMISSED)]
+
+
+async def test_a_message_that_never_goes_out_records_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed send is not a judgement on the nudges."""
+    command = handlers(monkeypatch)
+    recorded: list[Any] = []
+    monkeypatch.setattr(command, "record", lambda *a: recorded.append(a))
+
+    async def refuse(token: str, channel: str, text: str) -> None:
+        raise SlackApiError("failed", {"ok": False, "error": "not_in_channel"})  # type: ignore[no-untyped-call]
+
+    monkeypatch.setattr(command, "post_as_user", refuse)
+    view = views.result_view(DRAFT, result(nudges=[nudge()]), channel_id="C1", channel_name="eng")
+    await command.on_send(FakeAck(), {"view": sent_back(view)}, FakeContext())  # type: ignore[arg-type]
+    assert recorded == []
+
+
+async def test_add_tells_the_view_it_was_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    command = handlers(monkeypatch)
+    client = FakeSlack()
+    item = nudge(insert="Environment: staging")
+    view = views.result_view(DRAFT, result(nudges=[item]), channel_id="C1", channel_name="eng")
+    action = {
+        "action_id": f"{views.ADD_ACTION}:0",
+        "value": json.dumps({"nudge": str(item.id), "insert": "Environment: staging"}),
+    }
+    await command.on_add(action, {"view": sent_back(view)}, client)  # type: ignore[arg-type]
+
+    [updated] = client.updated
+    assert views.shown_nudges(updated) == []
+    assert views.added_nudges(updated) == [str(item.id)]
+
+
+# --- The wait ----------------------------------------------------------------
+
+
+def test_waiting_shows_you_your_own_message() -> None:
+    view = views.loading_view(DRAFT)
+    assert f"> {DRAFT}" in text_of(view)
+    assert "Checking it against" in text_of(view)
+    # Not an input: an update would replace it, losing anything typed meanwhile.
+    assert blocks_of(view, "input") == []
+
+
+def test_a_long_message_is_cut_before_it_fills_the_wait() -> None:
+    assert len(views.quote("x" * 5000)) <= 700
+
+
+def test_each_line_of_your_message_is_quoted() -> None:
+    assert views.quote("one\ntwo") == "> one\n> two"

@@ -252,6 +252,21 @@ async def test_repeat_checks_use_the_cache(
     assert not any(LAUNCH_DRAFT in key or LAUNCH_DRAFT in v for key, v in redis.data.items())
 
 
+async def test_sending_without_acting_does_not_silence_a_kind(
+    sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, model: FakeModel
+) -> None:
+    """DISMISSED is "they sent anyway", which has too many innocent readings."""
+    await _memory(sessionmaker)
+    for i in range(5):
+        model.answers.append(CONFLICT)
+        result = await run_check(sessionmaker, settings, request(f"{LAUNCH_DRAFT} {i}"), now=NOW)
+        assert await record_feedback(sessionmaker, result.nudges[0].id, FeedbackAction.DISMISSED)
+
+    model.answers.append(CONFLICT)
+    again = await run_check(sessionmaker, settings, request(f"{LAUNCH_DRAFT} again"), now=NOW)
+    assert again.status == "nudged"
+
+
 async def test_kinds_a_user_keeps_dismissing_go_quiet(
     sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, model: FakeModel
 ) -> None:
@@ -259,7 +274,7 @@ async def test_kinds_a_user_keeps_dismissing_go_quiet(
     for i in range(3):
         model.answers.append(CONFLICT)
         result = await run_check(sessionmaker, settings, request(f"{LAUNCH_DRAFT} {i}"), now=NOW)
-        assert await record_feedback(sessionmaker, result.nudges[0].id, FeedbackAction.DISMISSED)
+        assert await record_feedback(sessionmaker, result.nudges[0].id, FeedbackAction.NOT_USEFUL)
 
     model.answers.append(CONFLICT)
     quiet = await run_check(sessionmaker, settings, request(f"{LAUNCH_DRAFT} again"), now=NOW)

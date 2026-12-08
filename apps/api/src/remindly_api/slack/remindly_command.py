@@ -177,13 +177,30 @@ class RemindlyCommand:
     async def feedback(self, value: str, action: FeedbackAction) -> None:
         """Record what they did with a nudge. Never worth failing a click over."""
         try:
-            nudge_id = uuid.UUID(str(json.loads(value or "{}").get("nudge")))
-        except (json.JSONDecodeError, ValueError, TypeError):
+            nudge_id = str(json.loads(value or "{}").get("nudge"))
+        except json.JSONDecodeError:
+            return
+        await self.record(nudge_id, action)
+
+    async def record(self, nudge_id: str, action: FeedbackAction) -> None:
+        try:
+            parsed = uuid.UUID(nudge_id)
+        except (ValueError, TypeError, AttributeError):
             return
         try:
-            await record_feedback(self.sessionmaker, nudge_id, action)
+            await record_feedback(self.sessionmaker, parsed, action)
         except Exception:
             log.exception("slack.feedback_failed")
+
+    async def passed_over(self, view: dict[str, Any]) -> None:
+        """Nudges still unanswered when they pressed Send.
+
+        They read it and sent anyway, which is a weaker signal than pressing a
+        button would have been: recorded as DISMISSED, which deliberately does
+        not count towards going quiet about a whole kind of nudge.
+        """
+        for nudge_id in views.shown_nudges(view):
+            await self.record(nudge_id, FeedbackAction.DISMISSED)
 
     # --- The handlers -------------------------------------------------------
 
@@ -208,7 +225,7 @@ class RemindlyCommand:
         # check takes longer than that.
         opened = await client.views_open(
             trigger_id=trigger_id,
-            view=views.loading_view() if draft else views.draft_view(channel_id, channel_name),
+            view=views.loading_view(draft) if draft else views.draft_view(channel_id, channel_name),
         )
         view_id = str(((opened.get("view") or {}).get("id")) or "")
 
@@ -288,6 +305,7 @@ class RemindlyCommand:
 
         log.info("slack.sent_via_remindly", user_id=context.user_id)
         await ack()  # closes the modal; the message is in the channel now
+        await self.passed_over(view)
 
     async def post_as_user(self, token: str, channel_id: str, text: str) -> None:
         """Posted by them, not by Remindly: their own token, their own name."""
@@ -307,16 +325,12 @@ class RemindlyCommand:
         updated = views.mark_button(
             views.with_draft(view, draft), str(action.get("action_id")), "Added", style="primary"
         )
-        await _update(client, view, updated)
+        try:
+            nudge_id = str(json.loads(action.get("value") or "{}").get("nudge"))
+        except json.JSONDecodeError:
+            nudge_id = ""
+        await _update(client, view, views.mark_added(updated, nudge_id))
         await self.feedback(str(action.get("value") or ""), FeedbackAction.ADDED)
-
-    async def on_not_useful(
-        self, action: dict[str, Any], body: dict[str, Any], client: AsyncWebClient
-    ) -> None:
-        view = body.get("view") or {}
-        updated = views.mark_button(views.keep_typing(view), str(action.get("action_id")), "Noted")
-        await _update(client, view, updated)
-        await self.feedback(str(action.get("value") or ""), FeedbackAction.NOT_USEFUL)
 
     async def on_recheck(
         self,
@@ -382,14 +396,15 @@ def register(
         context: AsyncBoltContext,
     ) -> None:
         view = body.get("view") or {}
-        if not views.draft_from_view(view):
+        draft = views.draft_from_view(view)
+        if not draft:
             await ack(
                 response_action="errors",
                 errors={views.draft_block_id(view): "Write the message you want to check."},
             )
             return
         # Swap to "Checking…" within the 3 seconds, then fill it in.
-        await ack(response_action="update", view=views.loading_view())
+        await ack(response_action="update", view=views.loading_view(draft))
         await handlers.on_check(body, client, context)
 
     @app.view_submission(views.SEND_CALLBACK)
@@ -402,13 +417,6 @@ def register(
     ) -> None:
         await ack()
         await handlers.on_add(action, body, client)
-
-    @app.action(re.compile(rf"^{views.NOT_USEFUL_ACTION}:\d+$"))
-    async def handle_not_useful(
-        ack: AsyncAck, action: dict[str, Any], body: dict[str, Any], client: AsyncWebClient
-    ) -> None:
-        await ack()
-        await handlers.on_not_useful(action, body, client)
 
     @app.action(views.RECHECK_ACTION)
     async def handle_recheck(

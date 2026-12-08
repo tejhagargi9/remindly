@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from remindly_core.check import CheckResult, EvidenceOut, NudgeOut
@@ -35,7 +36,6 @@ SEND_CALLBACK = "remindly_send"
 DRAFT_BLOCK = "remindly_draft_block"
 DRAFT_ACTION = "remindly_draft_text"
 ADD_ACTION = "remindly_add"
-NOT_USEFUL_ACTION = "remindly_not_useful"
 RECHECK_ACTION = "remindly_recheck"
 
 TITLE = "Remindly"
@@ -59,6 +59,7 @@ KIND_LABELS = {
     NudgeKind.CHECKLIST: "Usually included",
 }
 # Sources shown per nudge: enough to prove the point, not a wall of links.
+TOOLS_BLOCK = "remindly_tools"
 MAX_SOURCES = 2
 MAX_LINKS_PER_SOURCE = 3
 
@@ -69,6 +70,13 @@ PRIVACY_NOTE = (
 
 # A blank in a suggestion, e.g. "Environment: <staging/production>".
 _PLACEHOLDER = re.compile(r"<([^<>\n]{1,45})>")
+
+
+def quote(text: str, limit: int = 600) -> str:
+    """The person's own words, as a Slack blockquote."""
+    clipped = text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    lines = clipped.splitlines() or [""]
+    return "\n".join(f"> {line}" for line in lines)
 
 
 def placeholders(text: str) -> list[str]:
@@ -168,51 +176,96 @@ def source_lines(evidence: list[EvidenceOut]) -> list[str]:
 
 
 def nudge_blocks(index: int, nudge: NudgeOut) -> list[Block]:
-    """One nudge: what it says, where it came from, and what you can do about it."""
+    """One nudge: what it says, where it came from, and Add on the right.
+
+    Two blocks, not three. Add rides in the section's accessory slot rather
+    than a row of its own, so a check you can act on still fits without
+    scrolling. There is no dismiss button: sending without adding says the
+    same thing, and is recorded on Send.
+    """
     label = KIND_LABELS.get(nudge.kind, "Worth adding")
-    blocks: list[Block] = [section(f"*{label}* — {nudge.text}")]
+    head: dict[str, Any] = section(f"*{label}* — {nudge.text}")
+    if nudge.insert_text:
+        head["accessory"] = {
+            "type": "button",
+            "action_id": f"{ADD_ACTION}:{index}",
+            "text": _plain("Add"),
+            "value": json.dumps({"nudge": str(nudge.id), "insert": nudge.insert_text})[
+                :MAX_BUTTON_VALUE
+            ],
+        }
+    blocks: list[Block] = [head]
 
     sources = source_lines(nudge.evidence)
     if sources:
         blocks.append(context("\n".join(sources)))
-
-    buttons: list[Block] = []
-    if nudge.insert_text:
-        buttons.append(
-            {
-                "type": "button",
-                "action_id": f"{ADD_ACTION}:{index}",
-                "text": _plain("Add"),
-                "value": json.dumps({"nudge": str(nudge.id), "insert": nudge.insert_text})[
-                    :MAX_BUTTON_VALUE
-                ],
-            }
-        )
-    buttons.append(
-        {
-            "type": "button",
-            "action_id": f"{NOT_USEFUL_ACTION}:{index}",
-            "text": _plain("Not useful"),
-            "value": json.dumps({"nudge": str(nudge.id)}),
-        }
-    )
-    blocks.append({"type": "actions", "block_id": f"nudge:{index}", "elements": buttons})
     return blocks
 
 
 # --- The views ---------------------------------------------------------------
 
 
-def metadata(channel_id: str | None, channel_name: str | None) -> str:
-    return json.dumps({"c": channel_id or "", "n": channel_name or ""})[:MAX_METADATA]
+def metadata(
+    channel_id: str | None,
+    channel_name: str | None,
+    *,
+    shown: Sequence[str] = (),
+    added: Sequence[str] = (),
+) -> str:
+    """Where the message is going, and which nudges are still unanswered.
+
+    Ids only — never anything the person or their team wrote. `shown` is what
+    the check turned up; Add moves an id across to `added`, and whatever is
+    still in `shown` when they press Send was read and passed over.
+    """
+    return json.dumps(
+        {
+            "c": channel_id or "",
+            "n": channel_name or "",
+            "s": list(shown),
+            "a": list(added),
+        }
+    )[:MAX_METADATA]
 
 
-def read_metadata(view: View) -> tuple[str | None, str | None]:
+def _metadata(view: View) -> dict[str, Any]:
     try:
         data = json.loads(view.get("private_metadata") or "{}")
     except json.JSONDecodeError:
-        return None, None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def read_metadata(view: View) -> tuple[str | None, str | None]:
+    data = _metadata(view)
     return (data.get("c") or None), (data.get("n") or None)
+
+
+def _ids(view: View, key: str) -> list[str]:
+    value = _metadata(view).get(key)
+    return [str(i) for i in value] if isinstance(value, list) else []
+
+
+def shown_nudges(view: View) -> list[str]:
+    """Nudges the person has seen and not acted on."""
+    return _ids(view, "s")
+
+
+def added_nudges(view: View) -> list[str]:
+    return _ids(view, "a")
+
+
+def mark_added(view: View, nudge_id: str) -> View:
+    """Move one nudge from "shown" to "added"."""
+    shown = [i for i in shown_nudges(view) if i != nudge_id]
+    added = added_nudges(view)
+    if nudge_id not in added:
+        added.append(nudge_id)
+    channel_id, channel_name = read_metadata(view)
+    return {
+        **view,
+        "private_metadata": metadata(channel_id, channel_name, shown=shown, added=added),
+    }
 
 
 def _modal(
@@ -236,14 +289,19 @@ def _modal(
     return view
 
 
-def loading_view() -> View:
+def loading_view(draft: str = "") -> View:
     """Opened straight away, because a `trigger_id` only lasts a few seconds and
-    a check takes longer than that."""
-    return _modal(
-        DRAFT_CALLBACK,
-        [section("Checking your message against what your team has already said…")],
-        close="Cancel",
-    )
+    a check takes longer than that.
+
+    It shows the message back rather than a bare spinner, so the wait is spent
+    reading something. As plain text, not the editable box: an update replaces
+    whatever is in the box, and anything typed in those seconds would be lost.
+    """
+    blocks: list[Block] = []
+    if draft:
+        blocks.append(section(f"*Your message*\n{quote(draft)}"))
+    blocks.append(context("Checking it against what your team has already said…"))
+    return _modal(DRAFT_CALLBACK, blocks, close="Cancel")
 
 
 def notice_view(text: str) -> View:
@@ -288,7 +346,7 @@ def result_view(
     blocks += [
         {
             "type": "actions",
-            "block_id": "remindly_tools",
+            "block_id": TOOLS_BLOCK,
             "elements": [
                 {
                     "type": "button",
@@ -306,7 +364,9 @@ def result_view(
     return _modal(
         SEND_CALLBACK,
         blocks,
-        private_metadata=metadata(channel_id, channel_name),
+        private_metadata=metadata(
+            channel_id, channel_name, shown=[str(n.id) for n in result.nudges]
+        ),
         submit=named if 0 < len(named) <= MAX_TITLE else "Send",
         close="Cancel",
     )
@@ -352,6 +412,14 @@ def mark_button(view: View, action_id: str, label: str, *, style: str | None = N
     """Flip a button to say what happened ("Added", "Noted")."""
     blocks = [dict(b) for b in view.get("blocks") or []]
     for i, block in enumerate(blocks):
+        accessory = block.get("accessory")
+        if isinstance(accessory, dict) and accessory.get("action_id") == action_id:
+            marked = {**accessory, "text": _plain(label)}
+            marked.pop("style", None)
+            if style:
+                marked["style"] = style
+            blocks[i] = {**block, "accessory": marked}
+            continue
         if block.get("type") != "actions":
             continue
         elements = [dict(e) for e in block.get("elements") or []]
@@ -389,7 +457,6 @@ __all__ = [
     "DRAFT_ACTION",
     "DRAFT_BLOCK",
     "DRAFT_CALLBACK",
-    "NOT_USEFUL_ACTION",
     "RECHECK_ACTION",
     "SEND_CALLBACK",
     "append_suggestion",
@@ -403,6 +470,7 @@ __all__ = [
     "next_revision",
     "notice_view",
     "placeholders",
+    "quote",
     "read_metadata",
     "rebuild",
     "result_view",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-VERSION = "check-v2"
+VERSION = "check-v3"
 
 KINDS = ["missing_context", "conflict", "open_question", "promise", "checklist"]
 
@@ -37,10 +37,12 @@ topic is not enough.
 - At most 3 nudges, most important first. An empty list is the normal \
 answer: most drafts need nothing.
 
-"text": one sentence, at most 25 words, telling the author what's missing, \
-with who said it and when if that helps ("Ravi said on Oct 14 that PR #412 \
-needs the orders DB migration before deploy."). Never mention the E/C ids or \
-the words "draft", "evidence" or "checklist" in text.
+"text": at most 12 words, naming only the thing itself ("Needs the orders DB \
+migration first", "Staging before production, not straight to production"). \
+The app shows who said it and when on its own line underneath, so never \
+repeat a name, a date or the word "said": those words are wasted. Not a full \
+sentence, no lead-in, and never the E/C ids or the words "draft", "evidence" \
+or "checklist".
 "insert_text": a short phrase the author could append to the draft as is \
 ("Needs the orders DB migration before deploy."). Never guess a value the \
 author didn't give: use a placeholder in angle brackets instead \

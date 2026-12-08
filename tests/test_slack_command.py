@@ -173,6 +173,29 @@ def test_the_headline_matches_what_happened(status: str, says: str) -> None:
     assert view["submit"]["text"].startswith("Send")
 
 
+def test_the_same_person_on_the_same_day_gets_one_line() -> None:
+    """Two identical-looking lines differing only in a link you can't see is noise."""
+    second = PROOF.model_copy(update={"permalink": "https://acme.slack.com/archives/C1/p2"})
+    [line] = views.source_lines([PROOF, second])
+    assert line.startswith("Dana in #engineering, 5 Dec")
+    assert "|jump to message>" in line and "|another>" in line
+    assert line.count("Dana") == 1
+    # Both messages stay reachable.
+    assert str(PROOF.permalink) in line and str(second.permalink) in line
+
+
+def test_different_people_keep_their_own_lines() -> None:
+    other = PROOF.model_copy(update={"author": "Ravi"})
+    lines = views.source_lines([PROOF, other])
+    assert len(lines) == 2
+    assert lines[0].startswith("Dana") and lines[1].startswith("Ravi")
+
+
+def test_only_so_many_sources_are_shown() -> None:
+    people = [PROOF.model_copy(update={"author": f"P{i}"}) for i in range(5)]
+    assert len(views.source_lines(people)) == views.MAX_SOURCES
+
+
 def test_a_checklist_nudge_says_where_it_came_from() -> None:
     view = views.result_view(
         DRAFT,

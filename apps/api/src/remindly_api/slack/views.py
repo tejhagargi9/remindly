@@ -60,6 +60,7 @@ KIND_LABELS = {
 }
 # Sources shown per nudge: enough to prove the point, not a wall of links.
 MAX_SOURCES = 2
+MAX_LINKS_PER_SOURCE = 3
 
 PRIVACY_NOTE = (
     "Only you can see this. Nothing is posted until you press Send, and nothing "
@@ -126,17 +127,44 @@ def draft_block(text: str, revision: int = 0) -> Block:
     }
 
 
-def source_line(evidence: EvidenceOut) -> str:
+def _who(evidence: EvidenceOut) -> str:
+    """Who said it and when, without the link."""
     if evidence.kind == "checklist":
         return "Remindly checklist"
     who = " in ".join(
         p for p in (evidence.author, f"#{evidence.channel}" if evidence.channel else None) if p
     )
     when = f", {evidence.sent_at.day} {evidence.sent_at:%b}" if evidence.sent_at else ""
-    line = f"{who}{when}" if who else "Team memory"
+    return f"{who}{when}" if who else "Team memory"
+
+
+def source_line(evidence: EvidenceOut) -> str:
+    line = _who(evidence)
     if evidence.permalink:
         line += f" · <{evidence.permalink}|jump to message>"
     return line
+
+
+def source_lines(evidence: list[EvidenceOut]) -> list[str]:
+    """One line per person-and-day, however many messages they sent then.
+
+    Someone who said the same thing twice in a morning would otherwise get two
+    identical-looking lines differing only in a link you cannot see. Every
+    message stays reachable; they just share a line.
+    """
+    grouped: dict[str, list[EvidenceOut]] = {}
+    for item in evidence:
+        grouped.setdefault(_who(item), []).append(item)
+
+    lines = []
+    for who, items in list(grouped.items())[:MAX_SOURCES]:
+        links = [
+            f"<{item.permalink}|{'jump to message' if i == 0 else 'another'}>"
+            for i, item in enumerate(items[:MAX_LINKS_PER_SOURCE])
+            if item.permalink
+        ]
+        lines.append(" · ".join([who, *links]))
+    return lines
 
 
 def nudge_blocks(index: int, nudge: NudgeOut) -> list[Block]:
@@ -144,7 +172,7 @@ def nudge_blocks(index: int, nudge: NudgeOut) -> list[Block]:
     label = KIND_LABELS.get(nudge.kind, "Worth adding")
     blocks: list[Block] = [section(f"*{label}* — {nudge.text}")]
 
-    sources = [source_line(e) for e in nudge.evidence[:MAX_SOURCES]]
+    sources = source_lines(nudge.evidence)
     if sources:
         blocks.append(context("\n".join(sources)))
 
@@ -379,6 +407,7 @@ __all__ = [
     "rebuild",
     "result_view",
     "source_line",
+    "source_lines",
     "with_draft",
 ]
 

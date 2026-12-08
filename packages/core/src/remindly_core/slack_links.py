@@ -31,6 +31,16 @@ USER_SCOPES = (
 )
 
 
+# "Sign in with Slack" for the dashboard (OpenID Connect): who you are, nothing
+# else. Requested on their own by the sign-in, never by the connect flow, so
+# opening the dashboard can't widen anyone's token — and a token never needs
+# them, which is why `missing_scopes` doesn't look for them.
+SIGN_IN_SCOPES = (
+    "openid",
+    "profile",
+)
+
+
 def missing_scopes(granted: list[str] | tuple[str, ...]) -> tuple[str, ...]:
     """User scopes Remindly needs that this token doesn't have.
 

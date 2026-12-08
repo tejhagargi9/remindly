@@ -105,6 +105,15 @@ class Settings(BaseSettings):
     public_api_url: str = "http://localhost:8000"
     public_app_url: str = "http://localhost:3000"
 
+    # Dashboard sign-in ("Sign in with Slack", OpenID Connect)
+    session_ttl_hours: int = Field(default=24 * 14, gt=0)
+    session_cookie_name: str = "remindly_session"
+    # Left empty in development, where the API and the dashboard are both on
+    # localhost. In production both are subdomains of one site, so the cookie
+    # needs the parent domain (".remindly.space") to be sent to the API.
+    session_cookie_domain: str | None = None
+    dashboard_default_days: int = Field(default=30, gt=0)
+
     # Observability (each is off unless configured)
     sentry_dsn: SecretStr | None = None
     langfuse_public_key: str | None = None
@@ -122,6 +131,16 @@ class Settings(BaseSettings):
             if missing:
                 raise ValueError(f"Missing required production settings: {', '.join(missing)}")
         return self
+
+    @property
+    def session_cookie_secure(self) -> bool:
+        """Only over HTTPS, except on a local http:// dashboard."""
+        return not self.public_app_url.startswith("http://")
+
+    @property
+    def dashboard_origins(self) -> list[str]:
+        """Who may call the API from a browser with cookies attached."""
+        return [self.public_app_url.rstrip("/")]
 
     @property
     def langfuse_enabled(self) -> bool:

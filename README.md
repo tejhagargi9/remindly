@@ -53,7 +53,7 @@ FastAPI · Slack Bolt for Python · discord.py · arq + Redis · PostgreSQL 16 +
 ```
 apps/
   web/            Next.js landing site (remindly.space), deployed on Vercel
-  api/            FastAPI: health checks now; Slack app, check engine, dashboard API later
+  api/            FastAPI: health checks, the Slack app, the check engine, the dashboard API
   worker/         arq jobs: backfill, threading, fact extraction, embeddings, supersede
   discord_bot/    discord.py gateway: ingest and the /remindly command
 packages/
@@ -152,9 +152,32 @@ Two things follow from the evidence being live and per-person, and the engine en
 
 If Slack's search is unavailable for a workspace or the person's token no longer carries the scopes, the check says so and what to do about it instead of reporting a clean draft.
 
-**The modal keeps its own state.** Slack hands the whole view back on every click, so your message lives in the input block and each suggestion rides in its button's `value` (`apps/api/src/remindly_api/slack/views.py`). Nothing is held on the server between clicks, which is forced rather than chosen: a Slack check's nudges are never stored, so there would be nothing to read back, and a Redis copy would quietly undo the promise above. `private_metadata` carries only the channel id and name.
+**The modal keeps its own state.** Slack hands the whole view back on every click, so your message lives in the input block and each suggestion rides in its button's `value` (`apps/api/src/remindly_api/slack/views.py`). Nothing is held on the server between clicks, which is forced rather than chosen: a Slack check's nudges are never stored, so there would be nothing to read back, and a Redis copy would quietly undo the promise above. `private_metadata` carries the channel and the ids of the nudges shown — never anything anyone wrote — so that pressing **Send** without adding a nudge can be recorded as passing it over. There is no dismiss button; that is the dismissal.
 
 Two details that follow from Slack's own rules. A `trigger_id` expires in about three seconds and a check takes longer, so the modal opens first and is filled in afterwards. And a suggestion with a blank in it (`Environment: <staging/production>`) goes into the box as-is rather than opening a second dialog, because the box is editable right there — **Send** then refuses until the blanks are filled, which also stops Slack rendering the leftover `<…>` as a broken link.
+
+### Dashboard API
+
+The dashboard (`app.remindly.space`, a separate Next.js app) reads from the API under `/dashboard/*`, signed in with **Sign in with Slack**.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /auth/slack/login` | Sends you to Slack to say who you are |
+| `GET /auth/slack/callback` | Slack sends you back; sets the session cookie and lands you on the dashboard |
+| `POST /auth/logout` | Ends the session in Redis, not just the cookie |
+| `GET /dashboard/me` | Who you are, which workspace, and whether you installed Remindly there |
+| `GET /dashboard/overview?days=30` | Checks, nudges, how often a nudge was acted on, by kind and by day |
+| `DELETE /dashboard/data` | Deletes everything Remindly holds for the workspace. Whoever installed it only |
+
+**Signing in is not connecting.** The sign-in is OpenID Connect and asks Slack for `openid` and `profile` — who you are, nothing more — on its own, separately from the connect flow that asks for search. Opening the dashboard can't widen anyone's token, and a test (`tests/test_slack_links.py`) keeps the two sets of scopes apart. You can only sign in to a workspace with Remindly installed; there are no passwords and no accounts.
+
+**It shows counts, not content.** No draft is stored and, for Slack, no nudge wording either, so there is no feed of what people wrote. What there is: how many checks ran and how they came out, how many nudges were added, passed over or called not useful, and which *kinds* of nudge people actually take. There's no workspace id in any path: everything is scoped by the session, so there is nothing to tamper with.
+
+**Sessions** are opaque tokens in Redis rather than JWTs, so signing out really signs you out, and wiping a workspace can end every session in it. Redis holds a hash of each token, not the token. The cookie is `HttpOnly`, `Secure` over HTTPS and `SameSite=Lax` (so it survives the redirect back from Slack without being handed to any site that asks). The API allows exactly one browser origin, `PUBLIC_APP_URL`.
+
+**"Admin"** means whoever installed Remindly in the workspace: it's the only such fact the database holds. Wiping deletes the workspace row, every table referencing it cascades, and everyone there is signed out.
+
+**Setting it up.** Re-apply `slack-manifest.yml` (or your local `slack-manifest.dev.yml`) so the app has the sign-in's redirect URL, `<PUBLIC_API_URL>/auth/slack/callback`, and the `openid` and `profile` user scopes. Members' existing connections are unaffected: the connect flow keeps asking for exactly what it asked for before.
 
 ## Environment variables
 
@@ -167,7 +190,9 @@ Two details that follow from Slack's own rules. A `trigger_id` expires in about 
 | `SLACK_SEARCH_MAX_QUERIES`, `SLACK_SEARCH_LIMIT`, `SLACK_SEARCH_DAYS` | Slack live search: calls per check (default `2`), results per call (max and default `20`), how far back to look (default `90` days, `0` for all of it) |
 | `SLACK_SEARCH_PER_MINUTE`, `SLACK_SEARCH_TIMEOUT_SECONDS` | Searches a member may spend in a minute (default `8`, under Slack's ~10) and how long one may take (default `4`) |
 | `TOKEN_ENCRYPTION_KEY`, `JWT_SECRET` | Security. `TOKEN_ENCRYPTION_KEY` encrypts stored Slack tokens: `uv run python -m remindly_core.crypto` |
-| `PUBLIC_API_URL`, `PUBLIC_APP_URL` | `https://api.remindly.space`, `https://app.remindly.space` |
+| `PUBLIC_API_URL`, `PUBLIC_APP_URL` | `https://api.remindly.space`, `https://app.remindly.space`. `PUBLIC_APP_URL` is also the one origin allowed to call the API with a cookie |
+| `SESSION_TTL_HOURS`, `SESSION_COOKIE_NAME`, `SESSION_COOKIE_DOMAIN` | Dashboard sign-in: how long a session lasts (default two weeks), its cookie, and the cookie's domain (empty locally; `.remindly.space` in production) |
+| `DASHBOARD_DEFAULT_DAYS` | The overview's period when none is asked for (default `30`) |
 | `CHECK_CONFIDENCE_THRESHOLD` | Minimum confidence to show a nudge (default `0.6`) |
 | `CHECK_MAX_NUDGES` | Most nudges shown per check (default `3`) |
 | `CHECK_CACHE_SECONDS` | Same draft in the same channel reuses the result for this long (default `600`) |
@@ -201,7 +226,8 @@ Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cos
 - [x] **Phase 2a (Slack install):** app manifest, OAuth install and per-member connect in one flow, tokens encrypted at rest, Redis-backed single-use OAuth state, uninstall and token-revocation handling, Enterprise Grid keys
 - [x] **Phase 2b (Slack live search):** the check engine takes a pluggable evidence source; Slack's `assistant.search.context` searched as the person, merged with the same rank fusion and recency decay, paced under Slack's per-member limit, never cached and never stored; `/remindly <message>` replies with real nudges
 - [x] **Phase 2c (Slack `/remindly`):** Block Kit modal opened inside the `trigger_id` window, your message editable in place, one line per nudge with Add beside it, Check again, and Send that posts as you with your own token; the view carries its own state, so nothing is kept server-side, and sending without adding is the dismissal
-- [ ] **V0.5 (Slack):** dashboard
+- [x] **Phase 2d (dashboard API):** Sign in with Slack (OpenID Connect, identity scopes only, kept apart from the connect flow), opaque sessions in Redis, `/dashboard/me`, `/dashboard/overview` (counts, kinds, daily, how often nudges are acted on — never content), and `DELETE /dashboard/data` for whoever installed it
+- [ ] **V0.5 (Slack):** dashboard UI
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch
 - [ ] **Later:** GitHub source, Slack Marketplace, Microsoft Teams, Outlook, Telegram, WhatsApp
 

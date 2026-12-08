@@ -1,5 +1,6 @@
-"""Remindly API: health checks, the install links, the Slack app, and the check
-engine (/internal/*, called by the Discord bot and the Slack app)."""
+"""Remindly API: health checks, the install links, the Slack app, the dashboard
+(sign-in and its numbers), and the check engine (/internal/*, called by the
+Discord bot and the Slack app)."""
 
 from __future__ import annotations
 
@@ -10,10 +11,11 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
-from remindly_api import slack
+from remindly_api import dashboard, slack
 from remindly_core import __version__, db, redis_client
 from remindly_core.check import (
     CheckRequest,
@@ -142,6 +144,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
     else:
         log.warning("api.slack_disabled", missing=settings.missing_slack_settings())
+
+    # The dashboard is a separate origin calling this one with a cookie, so it
+    # needs naming explicitly: credentialed requests may not use a wildcard.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.dashboard_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["content-type"],
+    )
+    app.include_router(dashboard.auth.create_router(settings, sessionmaker, redis))
+    app.include_router(dashboard.routes.create_router(settings, sessionmaker, redis))
 
     async def evidence_source(body: CheckRequest) -> EvidenceSource | None:
         """Where this check's evidence comes from.

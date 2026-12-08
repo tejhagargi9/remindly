@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import secrets
+import uuid
 from typing import Any
 from urllib.parse import urlencode
 
@@ -155,11 +156,17 @@ class CurrentUser:
             raise HTTPException(status_code=401, detail="Sign in to see this.")
         return session
 
-    async def admin(self, request: Request) -> Session:
-        """The person who installed Remindly here, and nobody else."""
+    async def admin(self, request: Request, workspace: uuid.UUID | None = None) -> Session:
+        """The person who installed Remindly *here*, and nobody else.
+
+        Checked against the workspace being acted on, not the session's
+        default: being the admin of one server says nothing about another.
+        """
         session = await self(request)
+        if workspace is not None and not session.may_view(workspace):
+            raise HTTPException(status_code=403, detail="Not your workspace.")
         async with self.sessionmaker() as db:
-            installer = await dashboard.installed_by(db, session.workspace_id)
+            installer = await dashboard.installed_by(db, workspace or session.workspace_id)
         if installer is None or installer != session.external_user_id:
             raise HTTPException(
                 status_code=403,

@@ -8,12 +8,12 @@
  */
 
 /** Where the API lives. Same site as the dashboard in production. */
-export const apiUrl = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(
-  /\/$/,
-  "",
-);
+export const apiUrl = (
+  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
+).replace(/\/$/, "");
 
 export const signInUrl = `${apiUrl}/auth/slack/login`;
+export const discordSignInUrl = `${apiUrl}/auth/discord/login`;
 
 /**
  * Development only. A free ngrok tunnel answers anything that looks like a
@@ -22,19 +22,26 @@ export const signInUrl = `${apiUrl}/auth/slack/login`;
  * which points at the wrong thing entirely. This header skips the warning.
  * Production isn't tunnelled, so nothing is sent and no preflight is paid for.
  */
-const TUNNEL_HEADERS: Record<string, string> = /\.ngrok[\w.-]*\.(dev|io|app)$/.test(
-  new URL(apiUrl, "http://localhost").hostname,
-)
-  ? { "ngrok-skip-browser-warning": "1" }
-  : {};
+const TUNNEL_HEADERS: Record<string, string> =
+  /\.ngrok[\w.-]*\.(dev|io|app)$/.test(
+    new URL(apiUrl, "http://localhost").hostname,
+  )
+    ? { "ngrok-skip-browser-warning": "1" }
+    : {};
+
+/** One of the workspaces a sign-in may look at. */
+export type Workspace = { id: string; name: string; platform: string };
 
 export type Me = {
   user_id: string;
   name: string;
   workspace: string;
+  workspace_id: string;
   platform: string;
   is_admin: boolean;
   signed_in_at: string;
+  /** One for Slack; for Discord, every server shared with Remindly. */
+  workspaces: Workspace[];
 };
 
 export type Totals = {
@@ -50,7 +57,12 @@ export type Totals = {
   median_latency_ms: number;
 };
 
-export type KindRow = { kind: string; shown: number; added: number; acted_on: number };
+export type KindRow = {
+  kind: string;
+  shown: number;
+  added: number;
+  acted_on: number;
+};
 export type DayRow = { day: string; checks: number; nudged: number };
 
 export type Overview = {
@@ -88,7 +100,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     response = await fetch(`${apiUrl}${path}`, {
       ...init,
       credentials: "include",
-      headers: { accept: "application/json", ...TUNNEL_HEADERS, ...init.headers },
+      headers: {
+        accept: "application/json",
+        ...TUNNEL_HEADERS,
+        ...init.headers,
+      },
     });
   } catch {
     // Wrong API URL, server down, blocked by the browser: all look alike here.
@@ -114,12 +130,27 @@ async function detail(response: Response): Promise<string> {
     : "Something went wrong.";
 }
 
-export const getMe = () => request<Me>("/dashboard/me");
+/**
+ * Which workspace to read. Omitted, the API uses the one you signed in to.
+ * The API checks it against the session either way: this is a request, not a
+ * claim.
+ */
+const pick = (workspace?: string) =>
+  workspace ? `workspace=${encodeURIComponent(workspace)}` : "";
 
-export const getOverview = (days: number) =>
-  request<Overview>(`/dashboard/overview?days=${days}`);
+export const getMe = (workspace?: string) =>
+  request<Me>(`/dashboard/me?${pick(workspace)}`);
 
-export const signOut = () => request<{ ok: boolean }>("/auth/logout", { method: "POST" });
+export const getOverview = (days: number, workspace?: string) =>
+  request<Overview>(`/dashboard/overview?days=${days}&${pick(workspace)}`);
 
-export const wipeWorkspace = () =>
-  request<{ wiped: boolean; sessions_ended: number }>("/dashboard/data", { method: "DELETE" });
+export const signOut = () =>
+  request<{ ok: boolean }>("/auth/logout", { method: "POST" });
+
+export const wipeWorkspace = (workspace?: string) =>
+  request<{ wiped: boolean; sessions_ended: number }>(
+    `/dashboard/data?${pick(workspace)}`,
+    {
+      method: "DELETE",
+    },
+  );

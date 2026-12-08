@@ -187,7 +187,9 @@ It renders in the browser rather than on the server: the session cookie belongs 
 
 **What it shows.** Checks run, how many found something, the share of nudges added, and the typical check time as four tiles; then checks per day, and which kinds of nudge people take. Colour does one job — deep lime is Remindly working (a check that found something, a suggestion taken), the brand grey is the remainder — so the two charts read the same way. Every value in a tooltip is also in the **All the numbers** table, and each bar is focusable with the same text a hover gives.
 
-**Signed out**, it offers Sign in with Slack and says in words whatever came back on `?error=` — `not_installed`, `expired`, `cancelled` or `slack`.
+**Signed out**, it offers Sign in with Slack *or* Discord, and says in words whatever came back on `?error=` — `not_installed`, `expired`, `cancelled`, `slack` or `discord`.
+
+**Two platforms, two sign-ins.** A Slack workspace and a Discord server are separate workspaces, and Remindly has no account system linking them: signing in with Slack shows Slack's numbers, signing in with Discord shows Discord's. What a Discord sign-in *does* get is every server it shares with Remindly, with a switcher in the header — Slack sign-ins see exactly one, so no switcher appears. The workspace travels as a query parameter and is checked against the session on every request, including the admin check: installing one server doesn't make you an admin of another you happen to be in.
 
 **Running it locally** takes two settings, because Slack only calls back to HTTPS while the dashboard is on `localhost`:
 
@@ -256,6 +258,7 @@ Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cos
 - [x] **Phase 2b (Slack live search):** the check engine takes a pluggable evidence source; Slack's `assistant.search.context` searched as the person, merged with the same rank fusion and recency decay, paced under Slack's per-member limit, never cached and never stored; `/remindly <message>` replies with real nudges
 - [x] **Phase 2c (Slack `/remindly`):** Block Kit modal opened inside the `trigger_id` window, your message editable in place, one line per nudge with Add beside it, Check again, and Send that posts as you with your own token; the view carries its own state, so nothing is kept server-side, and sending without adding is the dismissal
 - [x] **Phase 2d (dashboard API):** Sign in with Slack (OpenID Connect, identity scopes only, kept apart from the connect flow), opaque sessions in Redis, `/dashboard/me`, `/dashboard/overview` (counts, kinds, daily, how often nudges are acted on — never content), and `DELETE /dashboard/data` for whoever installed it
+- [x] **Phase 2f (Discord on the dashboard):** sign in with Discord, and switch between the servers you share with Remindly
 - [x] **Phase 2e (dashboard UI):** the dashboard at `app.remindly.space`, served from `apps/web` by a host rewrite — sign-in, four headline tiles, checks per day, which nudges people take, a table view of every number, and deleting everything for whoever installed it
 - [ ] **V0.5 (Slack):** shipping it — hosting the API and worker
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch

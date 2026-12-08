@@ -12,7 +12,13 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ApiError, SignedOut, wipeWorkspace } from "@/lib/dashboard-api";
 
-export function DangerZone({ workspace }: { workspace: string }) {
+export function DangerZone({
+  workspace,
+  workspaceId,
+}: {
+  workspace: string;
+  workspaceId: string;
+}) {
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -24,7 +30,7 @@ export function DangerZone({ workspace }: { workspace: string }) {
     setBusy(true);
     setError(null);
     try {
-      await wipeWorkspace();
+      await wipeWorkspace(workspaceId);
       // Everyone is signed out, this tab included, so start again from the top.
       window.location.reload();
     } catch (e) {
@@ -41,12 +47,15 @@ export function DangerZone({ workspace }: { workspace: string }) {
 
   return (
     <section className="rounded-2xl border border-destructive/25 bg-canvas p-5 sm:p-6">
-      <h2 className="text-[0.95rem] font-semibold text-fg">Delete everything</h2>
+      <h2 className="text-[0.95rem] font-semibold text-fg">
+        Delete everything
+      </h2>
       <p className="mt-1.5 max-w-prose text-sm leading-relaxed text-subtle">
         Removes every check, nudge and connected account Remindly holds for{" "}
-        <strong className="font-medium text-fg">{workspace}</strong>, and signs everyone out.
-        This can&rsquo;t be undone, and <code className="text-fg">/remindly</code> stops
-        working until someone installs Remindly again.
+        <strong className="font-medium text-fg">{workspace}</strong>, and signs
+        everyone out. This can&rsquo;t be undone, and{" "}
+        <code className="text-fg">/remindly</code> stops working until someone
+        installs Remindly again.
       </p>
 
       {open ? (
@@ -62,7 +71,11 @@ export function DangerZone({ workspace }: { workspace: string }) {
             className="mt-1.5 w-full rounded-lg border border-input bg-canvas px-3 py-2 text-sm text-fg outline-none focus-visible:border-destructive"
           />
           <div className="mt-3 flex items-center gap-2">
-            <Button variant="destructive" disabled={!matches || busy} onClick={wipe}>
+            <Button
+              variant="destructive"
+              disabled={!matches || busy}
+              onClick={wipe}
+            >
               {busy ? "Deleting…" : "Delete everything"}
             </Button>
             <Button
@@ -84,7 +97,11 @@ export function DangerZone({ workspace }: { workspace: string }) {
           ) : null}
         </div>
       ) : (
-        <Button variant="destructive" className="mt-4" onClick={() => setOpen(true)}>
+        <Button
+          variant="destructive"
+          className="mt-4"
+          onClick={() => setOpen(true)}
+        >
           Delete everything
         </Button>
       )}

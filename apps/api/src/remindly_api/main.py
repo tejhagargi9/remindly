@@ -186,6 +186,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["content-type", "ngrok-skip-browser-warning"],
     )
     app.include_router(dashboard.auth.create_router(settings, sessionmaker, redis))
+    if settings.discord_client_id and settings.discord_client_secret:
+        app.include_router(dashboard.discord_auth.create_router(settings, sessionmaker, redis))
     app.include_router(dashboard.routes.create_router(settings, sessionmaker, redis))
 
     async def evidence_source(body: CheckRequest) -> EvidenceSource | None:

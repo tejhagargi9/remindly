@@ -1,17 +1,21 @@
 """What the dashboard reads.
 
-Everything here is scoped to the workspace in the session cookie: there is no
-workspace id in any path, so there is nothing to tamper with. The one
-destructive endpoint is restricted to whoever installed Remindly.
+Everything here is scoped to the session cookie. A Discord sign-in can see
+more than one workspace — the servers you're in that have Remindly — so a
+workspace may be named in the query, and every handler checks it against the
+session's own list before reading a row. The one destructive endpoint is
+restricted to whoever installed Remindly.
 """
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from remindly_api.dashboard.auth import CurrentUser, clear_session_cookie
@@ -24,13 +28,25 @@ from remindly_core.sessions import Session
 log = get_logger(__name__)
 
 
+class WorkspaceOut(BaseModel):
+    """One of the workspaces this sign-in may look at."""
+
+    id: uuid.UUID
+    name: str
+    platform: str
+
+
 class Me(BaseModel):
     user_id: str
     name: str
     workspace: str
+    workspace_id: uuid.UUID
     platform: str
     is_admin: bool
     signed_in_at: datetime
+    # Every workspace this session can see, the current one included. One for
+    # Slack; for Discord, each server they share with Remindly.
+    workspaces: list[WorkspaceOut]
 
 
 class TotalsOut(BaseModel):
@@ -86,32 +102,55 @@ def create_router(
     router = APIRouter(prefix="/dashboard", tags=["dashboard"])
     users = CurrentUser(settings, sessionmaker, redis)
 
-    async def workspace_of(session: Session, db: AsyncSession) -> Workspace:
-        workspace = await db.get(Workspace, session.workspace_id)
+    async def workspace_of(
+        session: Session, db: AsyncSession, wanted: uuid.UUID | None = None
+    ) -> Workspace:
+        """The workspace to read, which may be one the session was switched to.
+
+        `wanted` arrives from the query string, so it is never trusted: a
+        session may only ever name a workspace it already signed in to.
+        """
+        if wanted is not None and not session.may_view(wanted):
+            raise HTTPException(status_code=403, detail="Not your workspace.")
+        workspace = await db.get(Workspace, wanted or session.workspace_id)
         if workspace is None:
             # Wiped underneath them, or the install was removed.
             raise HTTPException(status_code=404, detail="This workspace is gone.")
         return workspace
 
+    async def viewable(session: Session, db: AsyncSession) -> list[WorkspaceOut]:
+        ids = session.workspace_ids or (session.workspace_id,)
+        rows = (await db.execute(select(Workspace).where(Workspace.id.in_(ids)))).scalars().all()
+        return [
+            WorkspaceOut(id=w.id, name=w.name, platform=w.platform.value)
+            for w in sorted(rows, key=lambda w: w.name.lower())
+        ]
+
     @router.get("/me", response_model=Me)
-    async def me(request: Request) -> Me:
+    async def me(request: Request, workspace: uuid.UUID | None = None) -> Me:
         session = await users(request)
         async with sessionmaker() as db:
-            workspace = await workspace_of(session, db)
-            installer = await dashboard.installed_by(db, session.workspace_id)
+            current = await workspace_of(session, db, workspace)
+            installer = await dashboard.installed_by(db, current.id)
+            choices = await viewable(session, db)
         return Me(
             user_id=session.external_user_id,
             name=session.name,
-            workspace=workspace.name,
-            platform=workspace.platform.value,
+            workspace=current.name,
+            workspace_id=current.id,
+            platform=current.platform.value,
+            # Per workspace: installing one server doesn't make you an admin
+            # of another you happen to be in.
             is_admin=installer == session.external_user_id,
             signed_in_at=session.started_at,
+            workspaces=choices,
         )
 
     @router.get("/overview", response_model=OverviewOut)
     async def overview(
         request: Request,
         days: int = Query(default=0, ge=0, le=dashboard.MAX_PERIOD_DAYS),
+        workspace: uuid.UUID | None = None,
     ) -> OverviewOut:
         """Counts, not content: no draft and no Slack nudge wording is stored.
 
@@ -119,9 +158,9 @@ def create_router(
         """
         session = await users(request)
         async with sessionmaker() as db:
-            workspace = await workspace_of(session, db)
+            current = await workspace_of(session, db, workspace)
             data = await dashboard.overview(
-                db, workspace, days=days or settings.dashboard_default_days
+                db, current, days=days or settings.dashboard_default_days
             )
         return OverviewOut(
             workspace=data.workspace,
@@ -148,22 +187,34 @@ def create_router(
         )
 
     @router.delete("/data", response_model=Wiped)
-    async def wipe(request: Request, response: Response) -> Wiped:
+    async def wipe(
+        request: Request, response: Response, workspace: uuid.UUID | None = None
+    ) -> Wiped:
         """Delete everything Remindly holds for this workspace.
 
         The README promises an admin can do this, so it does what it says: the
         workspace row goes and every table referencing it cascades. Everyone
         is signed out, because there is nothing left to be signed in to.
         """
-        session = await users.admin(request)
+        session = await users.admin(request, workspace)
+        target = workspace or session.workspace_id
         async with sessionmaker() as db:
-            await dashboard.wipe(db, session.workspace_id)
-        ended = await sessions.end_all(redis, session.workspace_id)
+            await dashboard.wipe(db, target)
+        ended = await sessions.end_all(redis, target)
         clear_session_cookie(response, settings)
-        log.info("dashboard.wiped", workspace_id=str(session.workspace_id), sessions=ended)
+        log.info("dashboard.wiped", workspace_id=str(target), sessions=ended)
         return Wiped(wiped=True, sessions_ended=ended)
 
     return router
 
 
-__all__ = ["DayOut", "KindOut", "Me", "OverviewOut", "TotalsOut", "Wiped", "create_router"]
+__all__ = [
+    "DayOut",
+    "KindOut",
+    "Me",
+    "OverviewOut",
+    "TotalsOut",
+    "Wiped",
+    "WorkspaceOut",
+    "create_router",
+]

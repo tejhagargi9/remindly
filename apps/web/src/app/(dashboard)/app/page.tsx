@@ -15,6 +15,7 @@ import { KindsChart } from "@/components/dashboard/kinds-chart";
 import { SignIn } from "@/components/dashboard/sign-in";
 import { StatTile } from "@/components/dashboard/stat-tile";
 import { TableView } from "@/components/dashboard/table-view";
+import { WorkspaceSwitcher } from "@/components/dashboard/workspace-switcher";
 import { Wordmark } from "@/components/site/wordmark";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,12 +37,17 @@ type State =
 
 export default function DashboardPage() {
   const [days, setDays] = useState<number>(30);
+  // Undefined means "whichever I signed in to"; the API decides.
+  const [workspace, setWorkspace] = useState<string | undefined>(undefined);
   const [state, setState] = useState<State>({ status: "loading" });
 
-  const load = useCallback(async (period: number) => {
+  const load = useCallback(async (period: number, where?: string) => {
     try {
       // Together: one round trip's worth of waiting instead of two.
-      const [me, data] = await Promise.all([getMe(), getOverview(period)]);
+      const [me, data] = await Promise.all([
+        getMe(where),
+        getOverview(period, where),
+      ]);
       setState({ status: "ready", me, data });
     } catch (e) {
       if (e instanceof SignedOut) {
@@ -63,8 +69,8 @@ export default function DashboardPage() {
   }, []);
 
   useEffect(() => {
-    void load(days);
-  }, [days, load]);
+    void load(days, workspace);
+  }, [days, workspace, load]);
 
   if (state.status === "signed-out")
     return <SignIn reason={state.reason} cookieBlocked={state.cookieBlocked} />;
@@ -76,8 +82,16 @@ export default function DashboardPage() {
           <Wordmark />
           {state.status === "ready" ? (
             <div className="flex items-center gap-3">
+              <WorkspaceSwitcher
+                workspaces={state.me.workspaces}
+                current={state.me.workspace_id}
+                onPick={setWorkspace}
+              />
               <span className="hidden text-sm text-subtle sm:inline">
-                {state.me.name} · {state.me.workspace}
+                {state.me.name}
+                {state.me.workspaces.length < 2
+                  ? ` · ${state.me.workspace}`
+                  : ""}
               </span>
               <Button
                 variant="ghost"
@@ -200,7 +214,9 @@ function Ready({
         </>
       )}
 
-      {me.is_admin ? <DangerZone workspace={data.workspace} /> : null}
+      {me.is_admin ? (
+        <DangerZone workspace={data.workspace} workspaceId={me.workspace_id} />
+      ) : null}
     </div>
   );
 }

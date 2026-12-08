@@ -11,7 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -159,6 +159,7 @@ async def sign_in(
     settings: Settings,
     workspace_id: uuid.UUID,
     user: str = MEMBER,
+    also: Sequence[uuid.UUID] = (),
 ) -> str:
     token = await sessions.start(
         redis,
@@ -167,6 +168,7 @@ async def sign_in(
         external_user_id=user,
         name="Dana",
         ttl_seconds=600,
+        workspace_ids=also,
     )
     client.cookies.set(settings.session_cookie_name, token)
     return token
@@ -728,3 +730,94 @@ async def test_a_session_whose_workspace_was_wiped_is_told_so(
     response = await client.get("/dashboard/me")
     assert response.status_code == 404
     await sessions.end(redis, token)
+
+
+# --- Switching between workspaces -----------------------------------------------
+
+
+async def test_a_session_can_be_told_about_several_workspaces(redis: Redis) -> None:
+    """A Discord sign-in sees every server it shares with Remindly."""
+    first, second = uuid.uuid4(), uuid.uuid4()
+    token = await sessions.start(
+        redis,
+        workspace_id=first,
+        platform=Platform.DISCORD,
+        external_user_id="D1",
+        name="Dana",
+        ttl_seconds=60,
+        workspace_ids=[second],
+    )
+    session = await sessions.read(redis, token)
+    assert session is not None
+    assert session.workspace_ids == (first, second)
+    assert session.may_view(first) and session.may_view(second)
+    assert not session.may_view(uuid.uuid4())
+
+
+async def test_ending_any_of_its_workspaces_ends_the_session(redis: Redis) -> None:
+    """Wiping one server has to sign out a session that could see it."""
+    first, second = uuid.uuid4(), uuid.uuid4()
+    token = await sessions.start(
+        redis,
+        workspace_id=first,
+        platform=Platform.DISCORD,
+        external_user_id="D1",
+        name="Dana",
+        ttl_seconds=60,
+        workspace_ids=[second],
+    )
+    assert await sessions.end_all(redis, second) == 1
+    assert await sessions.read(redis, token) is None
+
+
+async def test_you_can_switch_to_a_workspace_you_signed_in_to(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    settings: Settings,
+) -> None:
+    mine = await make_workspace(sessionmaker, team="T1", name="Acme")
+    other = await make_workspace(sessionmaker, team="T2", name="Beta")
+    await sign_in(client, redis, settings, mine, also=[other])
+
+    assert (await client.get("/dashboard/me")).json()["workspace"] == "Acme"
+    switched = await client.get(f"/dashboard/me?workspace={other}")
+    assert switched.status_code == 200
+    assert switched.json()["workspace"] == "Beta"
+    assert {w["name"] for w in switched.json()["workspaces"]} == {"Acme", "Beta"}
+
+    overview = await client.get(f"/dashboard/overview?workspace={other}")
+    assert overview.status_code == 200
+    assert overview.json()["workspace"] == "Beta"
+
+
+async def test_you_cannot_switch_to_one_you_didnt(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    settings: Settings,
+) -> None:
+    """The workspace is a query parameter, so this is the check that matters."""
+    mine = await make_workspace(sessionmaker, team="T1", name="Acme")
+    theirs = await make_workspace(sessionmaker, team="T2", name="Beta")
+    await sign_in(client, redis, settings, mine)
+
+    for path in ("/dashboard/me", "/dashboard/overview"):
+        assert (await client.get(f"{path}?workspace={theirs}")).status_code == 403
+    assert (await client.delete(f"/dashboard/data?workspace={theirs}")).status_code == 403
+
+
+async def test_installing_one_workspace_doesnt_make_you_admin_of_another(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    settings: Settings,
+) -> None:
+    mine = await make_workspace(sessionmaker, team="T1", name="Acme", installed_by=ADMIN)
+    other = await make_workspace(sessionmaker, team="T2", name="Beta", installed_by="SOMEONE")
+    await sign_in(client, redis, settings, mine, user=ADMIN, also=[other])
+
+    assert (await client.get("/dashboard/me")).json()["is_admin"] is True
+    assert (await client.get(f"/dashboard/me?workspace={other}")).json()["is_admin"] is False
+    # And the destructive one follows the same rule, not the session default.
+    assert (await client.delete(f"/dashboard/data?workspace={other}")).status_code == 403

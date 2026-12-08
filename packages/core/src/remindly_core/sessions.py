@@ -16,6 +16,7 @@ import hashlib
 import json
 import secrets
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -33,13 +34,24 @@ TOKEN_BYTES = 32
 
 @dataclass(frozen=True)
 class Session:
-    """Who is signed in, and to which workspace."""
+    """Who is signed in, and which workspaces they may look at.
+
+    Slack sign-in yields exactly one: the workspace whose Slack you used.
+    Discord yields every server you're in that has Remindly, which is usually
+    one and occasionally several — hence a list rather than a single id.
+    `workspace_id` is the one shown unless the dashboard asks for another.
+    """
 
     workspace_id: uuid.UUID
     platform: Platform
     external_user_id: str
     name: str
     started_at: datetime
+    workspace_ids: tuple[uuid.UUID, ...] = ()
+
+    def may_view(self, workspace_id: uuid.UUID) -> bool:
+        """Switching workspaces is a URL parameter, so it has to be checked."""
+        return workspace_id == self.workspace_id or workspace_id in self.workspace_ids
 
 
 def _key(token: str) -> str:
@@ -58,13 +70,16 @@ async def start(
     external_user_id: str,
     name: str,
     ttl_seconds: int,
+    workspace_ids: Sequence[uuid.UUID] = (),
 ) -> str:
     """Sign someone in. Returns the token to put in their cookie."""
     token = secrets.token_urlsafe(TOKEN_BYTES)
     key = _key(token)
+    viewable = list(dict.fromkeys([workspace_id, *workspace_ids]))
     payload = json.dumps(
         {
             "w": str(workspace_id),
+            "ws": [str(i) for i in viewable],
             "p": platform.value,
             "u": external_user_id,
             "n": name,
@@ -73,9 +88,12 @@ async def start(
     )
     pipe = redis.pipeline()
     pipe.set(key, payload, ex=ttl_seconds)
-    pipe.sadd(_index(workspace_id), key)
-    # The index outlives any one session, but not for ever.
-    pipe.expire(_index(workspace_id), ttl_seconds * 2)
+    # Indexed under every workspace it can see, so wiping any one of them
+    # ends this session too.
+    for one in viewable:
+        pipe.sadd(_index(one), key)
+        # The index outlives any one session, but not for ever.
+        pipe.expire(_index(one), ttl_seconds * 2)
     await pipe.execute()
     return token
 
@@ -89,12 +107,15 @@ async def read(redis: Redis, token: str | None) -> Session | None:
         return None
     try:
         data = json.loads(raw)
+        # Sessions written before switching existed carry no "ws".
+        viewable = tuple(uuid.UUID(i) for i in data.get("ws") or [data["w"]])
         return Session(
             workspace_id=uuid.UUID(data["w"]),
             platform=Platform(data["p"]),
             external_user_id=str(data["u"]),
             name=str(data.get("n") or ""),
             started_at=datetime.fromisoformat(data["t"]),
+            workspace_ids=viewable,
         )
     except (json.JSONDecodeError, KeyError, ValueError, TypeError):
         log.warning("session.unreadable")
@@ -110,7 +131,8 @@ async def end(redis: Redis, token: str | None) -> None:
     pipe = redis.pipeline()
     pipe.delete(key)
     if session is not None:
-        pipe.srem(_index(session.workspace_id), key)
+        for one in session.workspace_ids or (session.workspace_id,):
+            pipe.srem(_index(one), key)
     await pipe.execute()
 
 

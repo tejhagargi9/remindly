@@ -2,17 +2,18 @@
  * The signed-out page. Slack's own errors come back as ?error= on the landing
  * URL, so each one is said in words here rather than left as a code.
  */
-import { SlackLogo } from "@/components/site/brand-icons";
+import { DiscordLogo, SlackLogo } from "@/components/site/brand-icons";
 import { Button } from "@/components/ui/button";
-import { signInUrl } from "@/lib/dashboard-api";
+import { discordSignInUrl, signInUrl } from "@/lib/dashboard-api";
 import { site } from "@/lib/site";
 
 const REASONS: Record<string, string> = {
   not_installed:
-    "Remindly isn't installed in that Slack workspace yet. Install it first, then sign in.",
+    "Remindly isn't installed where you signed in yet. Add it to your workspace or server first.",
   expired: "That sign-in took too long. Try again.",
   cancelled: "Sign-in was cancelled.",
   slack: "Slack couldn't confirm who you are. Try again.",
+  discord: "Discord couldn't confirm who you are. Try again.",
 };
 
 export function SignIn({
@@ -69,10 +70,21 @@ export function SignIn({
         <SlackLogo aria-hidden className="size-4" />
         Sign in with Slack
       </Button>
+      {/* Sign in where you installed it: the two are separate workspaces, and
+          Remindly has no account linking them. */}
+      <Button
+        size="lg"
+        variant="outline"
+        className="mt-2.5 w-full"
+        render={<a href={discordSignInUrl} />}
+      >
+        <DiscordLogo aria-hidden className="size-4" />
+        Sign in with Discord
+      </Button>
 
       <p className="mt-4 text-xs leading-relaxed text-subtle">
-        Remindly only asks Slack who you are. It never reads your messages to
-        sign you in, and signing in doesn&rsquo;t change what the app can see.{" "}
+        Remindly only asks who you are. It never reads your messages to sign you
+        in, and signing in doesn&rsquo;t change what the app can see.{" "}
         <a
           href={`${site.url}/privacy`}
           className="text-lime-text underline underline-offset-2"

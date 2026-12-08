@@ -111,7 +111,9 @@ async def totals(
     nudges = (
         await session.execute(
             select(
-                func.count(),
+                # Distinct: the join has a row per feedback, and a nudge can
+                # have several (Add, then Not useful, on Discord).
+                func.count(func.distinct(Nudge.id)),
                 func.count(Feedback.id).filter(Feedback.action == FeedbackAction.ADDED),
                 func.count(Feedback.id).filter(Feedback.action == FeedbackAction.NOT_USEFUL),
                 func.count(Feedback.id).filter(Feedback.action == FeedbackAction.DISMISSED),

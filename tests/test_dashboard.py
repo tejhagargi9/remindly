@@ -577,6 +577,30 @@ async def test_the_overview_counts_what_happened(
     await sessions.end(redis, token)
 
 
+async def test_a_nudge_with_two_reactions_is_still_one_nudge(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    dash_settings: Settings,
+) -> None:
+    """Add, then Not useful (Discord allows both): one nudge, two reactions."""
+    workspace_id = await make_workspace(sessionmaker)
+    await make_check(sessionmaker, workspace_id, nudges=[(NudgeKind.CONFLICT, None)])
+    async with sessionmaker() as db:
+        nudge = (await db.execute(select(Nudge))).scalar_one()
+        db.add(Feedback(nudge_id=nudge.id, action=FeedbackAction.ADDED))
+        db.add(Feedback(nudge_id=nudge.id, action=FeedbackAction.NOT_USEFUL))
+        await db.commit()
+
+    token = await sign_in(client, redis, dash_settings, workspace_id)
+    data = (await client.get("/dashboard/overview")).json()
+    totals = data["totals"]
+    assert (totals["nudges"], totals["added"], totals["not_useful"]) == (1, 1, 1)
+    assert totals["acted_on"] == 1.0
+    assert data["kinds"][0]["shown"] == 1
+    await sessions.end(redis, token)
+
+
 async def test_you_only_ever_see_your_own_workspace(
     client: httpx.AsyncClient,
     sessionmaker: async_sessionmaker[AsyncSession],

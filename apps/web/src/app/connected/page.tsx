@@ -13,7 +13,8 @@ import { cn } from "@/lib/utils";
  */
 export const metadata: Metadata = {
   title: "You're connected",
-  description: "Remindly is in your workspace. Here's how to use it.",
+  // Neutral: this page serves Slack workspaces and Discord servers both.
+  description: "Remindly is installed. Here's how to use it.",
   robots: { index: false, follow: true },
 };
 
@@ -23,16 +24,35 @@ const steps = [
   "Add anything it found that you'd missed, then send.",
 ];
 
-export default function ConnectedPage() {
+/** Slack installs a workspace, Discord a server. Saying the wrong one reads
+ *  like the page was written for someone else. */
+const PLATFORMS = {
+  discord: {
+    place: "server",
+    connects: "Everyone on the server can use it right away.",
+  },
+  slack: {
+    place: "workspace",
+    connects:
+      "Your own account is connected too, so you can use it straight away. Everyone else on the team connects the first time they run it.",
+  },
+} as const;
+
+export default async function ConnectedPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ platform?: string }>;
+}) {
+  const { platform } = await searchParams;
+  const copy = platform === "discord" ? PLATFORMS.discord : PLATFORMS.slack;
   return (
     <main id="main" className="mx-auto max-w-2xl px-5 py-20 sm:px-8 sm:py-28">
       <p className="text-sm font-medium text-lime-text">Installed</p>
       <h1 className="mt-2 text-balance text-3xl font-semibold tracking-tight text-fg sm:text-4xl">
-        Remindly is in your workspace.
+        Remindly is in your {copy.place}.
       </h1>
       <p className="mt-4 text-pretty text-[1.05rem] leading-relaxed text-subtle">
-        Your own account is connected too, so you can use it straight away.
-        Everyone else on the team connects the first time they run it.
+        {copy.connects}
       </p>
 
       <ol className="mt-10 space-y-5">

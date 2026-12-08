@@ -15,6 +15,19 @@ export const apiUrl = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000
 
 export const signInUrl = `${apiUrl}/auth/slack/login`;
 
+/**
+ * Development only. A free ngrok tunnel answers anything that looks like a
+ * browser with its own warning page, which has no CORS headers on it, so the
+ * call fails before it ever reaches the API — and fails as a CORS error,
+ * which points at the wrong thing entirely. This header skips the warning.
+ * Production isn't tunnelled, so nothing is sent and no preflight is paid for.
+ */
+const TUNNEL_HEADERS: Record<string, string> = /\.ngrok[\w.-]*\.(dev|io|app)$/.test(
+  new URL(apiUrl, "http://localhost").hostname,
+)
+  ? { "ngrok-skip-browser-warning": "1" }
+  : {};
+
 export type Me = {
   user_id: string;
   name: string;
@@ -75,7 +88,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     response = await fetch(`${apiUrl}${path}`, {
       ...init,
       credentials: "include",
-      headers: { accept: "application/json", ...init.headers },
+      headers: { accept: "application/json", ...TUNNEL_HEADERS, ...init.headers },
     });
   } catch {
     // Wrong API URL, server down, blocked by the browser: all look alike here.

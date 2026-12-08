@@ -152,7 +152,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=settings.dashboard_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["content-type"],
+        # ngrok-skip-browser-warning is for development: a free tunnel answers
+        # browser-looking requests with its own warning page, which carries no
+        # CORS headers, so the dashboard sends the header that skips it.
+        allow_headers=["content-type", "ngrok-skip-browser-warning"],
     )
     app.include_router(dashboard.auth.create_router(settings, sessionmaker, redis))
     app.include_router(dashboard.routes.create_router(settings, sessionmaker, redis))

@@ -195,6 +195,7 @@ It renders in the browser rather than on the server: the session cookie belongs 
 # .env (the API)
 PUBLIC_APP_URL=http://localhost:3000
 SESSION_COOKIE_SAMESITE=none      # the two are cross-site in development
+DASHBOARD_PATH=/app               # locally the dashboard isn't at the root
 
 # apps/web/.env.local (the dashboard)
 NEXT_PUBLIC_API_URL=https://<your-tunnel>.ngrok-free.dev
@@ -218,6 +219,7 @@ Then `npm run dev` in `apps/web` and open `http://localhost:3000/app`. In produc
 | `PUBLIC_API_URL`, `PUBLIC_APP_URL` | `https://api.remindly.space`, `https://app.remindly.space`. `PUBLIC_APP_URL` is also the one origin allowed to call the API with a cookie |
 | `SESSION_TTL_HOURS`, `SESSION_COOKIE_NAME`, `SESSION_COOKIE_DOMAIN` | Dashboard sign-in: how long a session lasts (default two weeks), its cookie, and the cookie's domain (empty locally; `.remindly.space` in production) |
 | `SESSION_COOKIE_SAMESITE` | `lax` in production; `none` for local development, where the dashboard and the tunnelled API are cross-site. Refused in production |
+| `DASHBOARD_PATH` | Where signing in lands under `PUBLIC_APP_URL`: `/` in production, `/app` locally |
 | `NEXT_PUBLIC_API_URL` | **apps/web**: where the dashboard calls the API (`https://api.remindly.space`) |
 | `DASHBOARD_DEFAULT_DAYS` | The overview's period when none is asked for (default `30`) |
 | `CHECK_CONFIDENCE_THRESHOLD` | Minimum confidence to show a nudge (default `0.6`) |

@@ -276,6 +276,26 @@ def slack_response(**claims: Any) -> dict[str, Any]:
             "id_token": id_token(**{**base, **claims})}  # fmt: skip
 
 
+@pytest.mark.parametrize(
+    ("app_url", "path", "expected"),
+    [
+        # Production: app.remindly.space is itself the dashboard.
+        ("https://app.example.test", "/", "https://app.example.test/"),
+        # Development: it shares localhost with the marketing site.
+        ("http://localhost:3000", "/app", "http://localhost:3000/app/"),
+        ("http://localhost:3000", "app", "http://localhost:3000/app/"),
+    ],
+)
+def test_signing_in_lands_on_the_dashboard(app_url: str, path: str, expected: str) -> None:
+    """Not the marketing home page — a sign-in error arrives as ?error= here,
+    and only the dashboard knows how to explain one."""
+    settings = Settings(
+        environment="test", _env_file=None, public_app_url=app_url, dashboard_path=path
+    )
+    assert auth._landing(settings) == expected
+    assert auth._landing(settings, error="not_installed") == f"{expected[:-1]}/?error=not_installed"
+
+
 def test_the_identity_comes_from_inside_the_id_token(dash_settings: Settings) -> None:
     assert auth.claims(dash_settings, slack_response(nonce="n"), nonce="n") == (
         "T1",

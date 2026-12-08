@@ -119,6 +119,11 @@ class Settings(BaseSettings):
     # up on the tunnel's domain and the two are cross-site. "none" there, which
     # the validator below ties to HTTPS.
     session_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    # Where signing in lands, under PUBLIC_APP_URL. "/" in production, where
+    # app.remindly.space is the dashboard; "/app" in development, where the
+    # dashboard shares localhost:3000 with the marketing site. Any sign-in
+    # error arrives as ?error= on this page, so it has to be the dashboard.
+    dashboard_path: str = "/"
     dashboard_default_days: int = Field(default=30, gt=0)
 
     # Observability (each is off unless configured)

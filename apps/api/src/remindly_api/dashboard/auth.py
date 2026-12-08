@@ -54,7 +54,9 @@ def redirect_uri(settings: Settings) -> str:
 
 
 def _landing(settings: Settings, *, error: str | None = None) -> str:
-    base = settings.public_app_url.rstrip("/")
+    """The dashboard page. An error rides along as ?error= for it to explain."""
+    base = settings.public_app_url.rstrip("/") + "/" + settings.dashboard_path.strip("/")
+    base = base.rstrip("/") or settings.public_app_url.rstrip("/")
     return f"{base}/?{urlencode({'error': error})}" if error else base + "/"
 
 

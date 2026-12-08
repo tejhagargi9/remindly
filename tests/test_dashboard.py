@@ -104,9 +104,10 @@ async def make_workspace(
     name: str = "Acme",
     installed_by: str = ADMIN,
     installed: bool = True,
+    platform: Platform = Platform.SLACK,
 ) -> uuid.UUID:
     async with sessionmaker() as db:
-        workspace = Workspace(platform=Platform.SLACK, external_id=team, name=name)
+        workspace = Workspace(platform=platform, external_id=team, name=name)
         db.add(workspace)
         await db.flush()
         if installed:
@@ -821,3 +822,104 @@ async def test_installing_one_workspace_doesnt_make_you_admin_of_another(
     assert (await client.get(f"/dashboard/me?workspace={other}")).json()["is_admin"] is False
     # And the destructive one follows the same rule, not the session default.
     assert (await client.delete(f"/dashboard/data?workspace={other}")).status_code == 403
+
+
+# --- Both platforms at once -----------------------------------------------------
+
+
+async def test_signing_in_to_discord_keeps_slack(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    settings: Settings,
+) -> None:
+    """Connect both and you see both, not whichever you did last."""
+    slack = await make_workspace(sessionmaker, team="T1", name="Acme")
+    guild = await make_workspace(
+        sessionmaker, team="G1", name="Zeta", platform=Platform.DISCORD, installed_by="D9"
+    )
+    await sign_in(client, redis, settings, slack, user=MEMBER)
+
+    token = await auth.sign_in_keeping_the_other(
+        redis,
+        sessionmaker,
+        cookie=client.cookies.get(settings.session_cookie_name),
+        workspace_ids=[guild],
+        platform=Platform.DISCORD,
+        external_user_id="D1",
+        name="Dana",
+        ttl_seconds=600,
+    )
+    client.cookies.set(settings.session_cookie_name, token)
+
+    me = (await client.get("/dashboard/me")).json()
+    # The newest sign-in is what you're looking at...
+    assert me["workspace"] == "Zeta"
+    assert me["platform"] == "discord"
+    # ...and the other is still there to switch back to.
+    assert {w["name"] for w in me["workspaces"]} == {"Acme", "Zeta"}
+    assert {w["platform"] for w in me["workspaces"]} == {"slack", "discord"}
+    assert (await client.get(f"/dashboard/me?workspace={slack}")).json()["workspace"] == "Acme"
+
+
+async def test_who_you_are_depends_on_which_workspace(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    settings: Settings,
+) -> None:
+    """One session, two identities: a Slack user id and a Discord one."""
+    slack = await make_workspace(sessionmaker, team="T1", name="Acme", installed_by=ADMIN)
+    guild = await make_workspace(
+        sessionmaker, team="G1", name="Zeta", platform=Platform.DISCORD, installed_by="D1"
+    )
+    await sign_in(client, redis, settings, slack, user=ADMIN)
+    token = await auth.sign_in_keeping_the_other(
+        redis,
+        sessionmaker,
+        cookie=client.cookies.get(settings.session_cookie_name),
+        workspace_ids=[guild],
+        platform=Platform.DISCORD,
+        external_user_id="D1",
+        name="Dana",
+        ttl_seconds=600,
+    )
+    client.cookies.set(settings.session_cookie_name, token)
+
+    on_slack = (await client.get(f"/dashboard/me?workspace={slack}")).json()
+    on_discord = (await client.get(f"/dashboard/me?workspace={guild}")).json()
+    assert (on_slack["user_id"], on_slack["is_admin"]) == (ADMIN, True)
+    assert (on_discord["user_id"], on_discord["is_admin"]) == ("D1", True)
+
+
+async def test_signing_in_again_restates_that_platform_only(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    settings: Settings,
+) -> None:
+    """A second Discord sign-in replaces the Discord servers, not the Slack one."""
+    slack = await make_workspace(sessionmaker, team="T1", name="Acme")
+    left = await make_workspace(
+        sessionmaker, team="G1", name="Zeta", platform=Platform.DISCORD, installed_by="D1"
+    )
+    joined = await make_workspace(
+        sessionmaker, team="G2", name="Yota", platform=Platform.DISCORD, installed_by="D1"
+    )
+    await sign_in(client, redis, settings, slack, also=[left])
+
+    token = await auth.sign_in_keeping_the_other(
+        redis,
+        sessionmaker,
+        cookie=client.cookies.get(settings.session_cookie_name),
+        workspace_ids=[joined],
+        platform=Platform.DISCORD,
+        external_user_id="D1",
+        name="Dana",
+        ttl_seconds=600,
+    )
+    session = await sessions.read(redis, token)
+    assert session is not None
+    # The server they left is gone; the Slack workspace is untouched.
+    assert set(session.workspace_ids) == {joined, slack}
+    assert not session.may_view(left)

@@ -47,6 +47,9 @@ class Me(BaseModel):
     # Every workspace this session can see, the current one included. One for
     # Slack; for Discord, each server they share with Remindly.
     workspaces: list[WorkspaceOut]
+    # Which platforms this session has signed in to, so the dashboard can
+    # offer the other one without guessing from the workspace list.
+    platforms: list[str]
 
 
 class TotalsOut(BaseModel):
@@ -133,17 +136,21 @@ def create_router(
             current = await workspace_of(session, db, workspace)
             installer = await dashboard.installed_by(db, current.id)
             choices = await viewable(session, db)
+        # Who you are here depends on where "here" is: a session can span
+        # Slack and Discord, and you are a different id on each.
+        me_here = session.user_id_on(current.platform)
         return Me(
-            user_id=session.external_user_id,
+            user_id=me_here or "",
             name=session.name,
             workspace=current.name,
             workspace_id=current.id,
             platform=current.platform.value,
             # Per workspace: installing one server doesn't make you an admin
             # of another you happen to be in.
-            is_admin=installer == session.external_user_id,
+            is_admin=me_here is not None and installer == me_here,
             signed_in_at=session.started_at,
             workspaces=choices,
+            platforms=sorted(p.value for p in session.identities),
         )
 
     @router.get("/overview", response_model=OverviewOut)

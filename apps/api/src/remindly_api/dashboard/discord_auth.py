@@ -32,8 +32,8 @@ from remindly_api.dashboard.auth import (
     STATE_TTL_SECONDS,
     _landing,
     set_session_cookie,
+    sign_in_keeping_the_other,
 )
-from remindly_core import sessions
 from remindly_core.config import Settings
 from remindly_core.discord_links import API_BASE, TOKEN_URL, sign_in_url
 from remindly_core.models import Install, InstallStatus, Platform, Workspace
@@ -147,14 +147,15 @@ def create_router(
             # servers — or in none they share with it.
             return RedirectResponse(_landing(settings, error="not_installed"), 302)
 
-        token = await sessions.start(
+        token = await sign_in_keeping_the_other(
             redis,
-            workspace_id=workspaces[0],
+            sessionmaker,
+            cookie=request.cookies.get(settings.session_cookie_name),
+            workspace_ids=workspaces,
             platform=Platform.DISCORD,
             external_user_id=user_id,
             name=name,
             ttl_seconds=settings.session_ttl_hours * 3600,
-            workspace_ids=workspaces,
         )
         log.info("dashboard.signed_in", platform="discord", workspaces=len(workspaces))
         response = RedirectResponse(_landing(settings), 302)

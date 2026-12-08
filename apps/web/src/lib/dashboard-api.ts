@@ -42,6 +42,8 @@ export type Me = {
   signed_in_at: string;
   /** One for Slack; for Discord, every server shared with Remindly. */
   workspaces: Workspace[];
+  /** Which platforms this session has signed in to ("slack", "discord"). */
+  platforms: string[];
 };
 
 export type Totals = {

@@ -85,6 +85,7 @@ export default function DashboardPage() {
               <WorkspaceSwitcher
                 workspaces={state.me.workspaces}
                 current={state.me.workspace_id}
+                platforms={state.me.platforms}
                 onPick={setWorkspace}
               />
               <span className="hidden text-sm text-subtle sm:inline">

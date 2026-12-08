@@ -17,6 +17,7 @@ import base64
 import json
 import secrets
 import uuid
+from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urlencode
 
@@ -166,8 +167,12 @@ class CurrentUser:
         if workspace is not None and not session.may_view(workspace):
             raise HTTPException(status_code=403, detail="Not your workspace.")
         async with self.sessionmaker() as db:
-            installer = await dashboard.installed_by(db, workspace or session.workspace_id)
-        if installer is None or installer != session.external_user_id:
+            target = await db.get(Workspace, workspace or session.workspace_id)
+            installer = None if target is None else await dashboard.installed_by(db, target.id)
+        # Compared against who you are *on that workspace's platform*: one
+        # session can hold a Slack identity and a Discord one.
+        me_here = None if target is None else session.user_id_on(target.platform)
+        if installer is None or me_here is None or installer != me_here:
             raise HTTPException(
                 status_code=403,
                 detail="Only the person who installed Remindly can do this.",
@@ -259,9 +264,11 @@ def create_router(
             # Signed in to Slack, but Remindly isn't in this workspace.
             return RedirectResponse(_landing(settings, error="not_installed"), 302)
 
-        token = await sessions.start(
+        token = await sign_in_keeping_the_other(
             redis,
-            workspace_id=workspace.id,
+            sessionmaker,
+            cookie=request.cookies.get(settings.session_cookie_name),
+            workspace_ids=[workspace.id],
             platform=Platform.SLACK,
             external_user_id=user_id,
             name=name,
@@ -282,6 +289,63 @@ def create_router(
         return {"ok": True}
 
     return router
+
+
+async def sign_in_keeping_the_other(
+    redis: Redis,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    *,
+    cookie: str | None,
+    workspace_ids: Sequence[uuid.UUID],
+    platform: Platform,
+    external_user_id: str,
+    name: str,
+    ttl_seconds: int,
+) -> str:
+    """Sign in without signing out of the other platform.
+
+    Somebody who connected Slack and Discord should see both and switch
+    between them, not see whichever they signed in to last. So this keeps the
+    workspaces the browser already had on the *other* platform, and replaces
+    the ones on this one — signing in to Slack again re-states which Slack
+    workspaces you're entitled to, so a workspace you've since left shouldn't
+    survive the re-statement.
+
+    Which workspace belongs to which platform is a question for the database,
+    which is why this lives here and not in the session store.
+    """
+    existing = await sessions.read(redis, cookie)
+    keep: list[uuid.UUID] = []
+    identities: dict[Platform, str] = {}
+    if existing is not None:
+        identities = {p: u for p, u in existing.identities.items() if p != platform}
+        if existing.workspace_ids and identities:
+            async with sessionmaker() as db:
+                keep = list(
+                    (
+                        await db.execute(
+                            select(Workspace.id).where(
+                                Workspace.id.in_(existing.workspace_ids),
+                                Workspace.platform != platform,
+                            )
+                        )
+                    ).scalars()
+                )
+    token = await sessions.start(
+        redis,
+        workspace_id=workspace_ids[0],
+        platform=platform,
+        external_user_id=external_user_id,
+        name=name,
+        ttl_seconds=ttl_seconds,
+        workspace_ids=[*workspace_ids[1:], *keep],
+        identities=identities,
+    )
+    # The old token is dropped rather than left alive: a sign-in shouldn't
+    # leave a second, narrower token working.
+    if existing is not None:
+        await sessions.end(redis, cookie)
+    return token
 
 
 def set_session_cookie(response: Response, settings: Settings, token: str) -> None:

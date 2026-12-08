@@ -16,8 +16,8 @@ import hashlib
 import json
 import secrets
 import uuid
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from redis.asyncio import Redis
@@ -36,10 +36,15 @@ TOKEN_BYTES = 32
 class Session:
     """Who is signed in, and which workspaces they may look at.
 
-    Slack sign-in yields exactly one: the workspace whose Slack you used.
-    Discord yields every server you're in that has Remindly, which is usually
-    one and occasionally several — hence a list rather than a single id.
-    `workspace_id` is the one shown unless the dashboard asks for another.
+    One session can span both platforms. Signing in with Slack and then with
+    Discord adds to this rather than replacing it, so somebody who connected
+    both sees both and switches between them.
+
+    That means identity is per platform: the same person is a Slack user id in
+    a Slack workspace and a Discord user id in a server, and Remindly has no
+    account saying those are one person. `identities` keeps each, which is what
+    the admin check compares against — being the installer of a Slack
+    workspace says nothing about a Discord server.
     """
 
     workspace_id: uuid.UUID
@@ -48,10 +53,17 @@ class Session:
     name: str
     started_at: datetime
     workspace_ids: tuple[uuid.UUID, ...] = ()
+    identities: Mapping[Platform, str] = field(default_factory=dict)
 
     def may_view(self, workspace_id: uuid.UUID) -> bool:
         """Switching workspaces is a URL parameter, so it has to be checked."""
         return workspace_id == self.workspace_id or workspace_id in self.workspace_ids
+
+    def user_id_on(self, platform: Platform) -> str | None:
+        """Who this person is on one platform, if they signed in there."""
+        if platform in self.identities:
+            return self.identities[platform]
+        return self.external_user_id if platform == self.platform else None
 
 
 def _key(token: str) -> str:
@@ -71,17 +83,20 @@ async def start(
     name: str,
     ttl_seconds: int,
     workspace_ids: Sequence[uuid.UUID] = (),
+    identities: Mapping[Platform, str] | None = None,
 ) -> str:
     """Sign someone in. Returns the token to put in their cookie."""
     token = secrets.token_urlsafe(TOKEN_BYTES)
     key = _key(token)
     viewable = list(dict.fromkeys([workspace_id, *workspace_ids]))
+    who = {platform: external_user_id, **(identities or {})}
     payload = json.dumps(
         {
             "w": str(workspace_id),
             "ws": [str(i) for i in viewable],
             "p": platform.value,
             "u": external_user_id,
+            "i": {p.value: u for p, u in who.items()},
             "n": name,
             "t": datetime.now(UTC).isoformat(),
         }
@@ -107,15 +122,18 @@ async def read(redis: Redis, token: str | None) -> Session | None:
         return None
     try:
         data = json.loads(raw)
-        # Sessions written before switching existed carry no "ws".
+        # Sessions written before switching existed carry no "ws" or "i".
         viewable = tuple(uuid.UUID(i) for i in data.get("ws") or [data["w"]])
+        platform = Platform(data["p"])
+        who = {Platform(p): str(u) for p, u in (data.get("i") or {}).items()}
         return Session(
             workspace_id=uuid.UUID(data["w"]),
-            platform=Platform(data["p"]),
+            platform=platform,
             external_user_id=str(data["u"]),
             name=str(data.get("n") or ""),
             started_at=datetime.fromisoformat(data["t"]),
             workspace_ids=viewable,
+            identities=who or {platform: str(data["u"])},
         )
     except (json.JSONDecodeError, KeyError, ValueError, TypeError):
         log.warning("session.unreadable")

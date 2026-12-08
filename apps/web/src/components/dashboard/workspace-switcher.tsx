@@ -3,21 +3,47 @@
 /**
  * Picking which workspace to look at.
  *
- * Only shown when there's a choice: a Slack sign-in sees exactly one, and a
- * control with a single option is just furniture. Discord sign-ins see every
- * server they share with Remindly.
+ * One session can hold both platforms, so this lists every workspace it can
+ * see — Slack workspaces and Discord servers together — and offers to connect
+ * whichever platform isn't signed in yet. Connecting the second one keeps the
+ * first.
+ *
+ * Hidden only when there is genuinely nothing to do: one workspace and both
+ * platforms already connected.
  */
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Workspace } from "@/lib/dashboard-api";
+import { DiscordLogo, SlackLogo } from "@/components/site/brand-icons";
+import {
+  discordSignInUrl,
+  signInUrl,
+  type Workspace,
+} from "@/lib/dashboard-api";
+
+const CONNECT = [
+  {
+    platform: "slack",
+    label: "Connect Slack",
+    href: signInUrl,
+    Logo: SlackLogo,
+  },
+  {
+    platform: "discord",
+    label: "Connect Discord",
+    href: discordSignInUrl,
+    Logo: DiscordLogo,
+  },
+];
 
 export function WorkspaceSwitcher({
   workspaces,
   current,
+  platforms,
   onPick,
 }: {
   workspaces: Workspace[];
   current: string;
+  platforms: string[];
   onPick: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -37,7 +63,8 @@ export function WorkspaceSwitcher({
     };
   }, [open]);
 
-  if (workspaces.length < 2) return null;
+  const missing = CONNECT.filter((c) => !platforms.includes(c.platform));
+  if (workspaces.length < 2 && missing.length === 0) return null;
   const here = workspaces.find((w) => w.id === current);
 
   return (
@@ -84,6 +111,28 @@ export function WorkspaceSwitcher({
               </button>
             </li>
           ))}
+          {missing.length > 0 ? (
+            <>
+              <li role="presentation" className="my-1 border-t border-border" />
+              {missing.map(({ label, href, Logo }) => (
+                <li key={href} role="presentation">
+                  {/* A link, not an option: it leaves to sign in, and comes
+                      back with this session widened rather than replaced. */}
+                  <a
+                    href={href}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-fg hover:bg-raised"
+                  >
+                    <Plus
+                      aria-hidden
+                      className="size-3.5 shrink-0 text-subtle"
+                    />
+                    <Logo aria-hidden className="size-3.5 shrink-0" />
+                    <span className="truncate">{label}</span>
+                  </a>
+                </li>
+              ))}
+            </>
+          ) : null}
         </ul>
       ) : null}
     </div>

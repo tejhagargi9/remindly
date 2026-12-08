@@ -275,10 +275,9 @@ def set_session_cookie(response: Response, settings: Settings, token: str) -> No
         max_age=settings.session_ttl_hours * 3600,
         httponly=True,
         secure=settings.session_cookie_secure,
-        # The dashboard is on another subdomain, so the cookie has to survive a
-        # top-level redirect back from Slack. Lax does that; None would also
-        # hand it to any site that can make the browser call us.
-        samesite="lax",
+        # Lax in production, where the dashboard and the API share a site. See
+        # session_cookie_samesite for why local development needs "none".
+        samesite=settings.session_cookie_samesite,
         domain=settings.session_cookie_domain,
         path="/",
     )

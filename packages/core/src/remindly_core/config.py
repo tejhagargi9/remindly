@@ -112,6 +112,13 @@ class Settings(BaseSettings):
     # localhost. In production both are subdomains of one site, so the cookie
     # needs the parent domain (".remindly.space") to be sent to the API.
     session_cookie_domain: str | None = None
+    # "lax" everywhere it can be: in production the dashboard and the API are
+    # both *.remindly.space, so Lax costs nothing and keeps the cookie off
+    # cross-site requests. Local development is the exception — the dashboard
+    # is on localhost but Slack demands an HTTPS callback, so the cookie ends
+    # up on the tunnel's domain and the two are cross-site. "none" there, which
+    # the validator below ties to HTTPS.
+    session_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     dashboard_default_days: int = Field(default=30, gt=0)
 
     # Observability (each is off unless configured)
@@ -119,6 +126,16 @@ class Settings(BaseSettings):
     langfuse_public_key: str | None = None
     langfuse_secret_key: SecretStr | None = None
     langfuse_host: str = "https://cloud.langfuse.com"
+
+    @model_validator(mode="after")
+    def _keep_the_session_cookie_sane(self) -> Settings:
+        if self.environment == "production" and self.session_cookie_samesite == "none":
+            raise ValueError(
+                "SESSION_COOKIE_SAMESITE=none is for local development only: in "
+                "production the dashboard and the API share a site, so 'lax' works "
+                "and keeps the session cookie off cross-site requests."
+            )
+        return self
 
     @model_validator(mode="after")
     def _require_production_secrets(self) -> Settings:
@@ -134,7 +151,13 @@ class Settings(BaseSettings):
 
     @property
     def session_cookie_secure(self) -> bool:
-        """Only over HTTPS, except on a local http:// dashboard."""
+        """Only over HTTPS, except on a local http:// dashboard.
+
+        SameSite=None is meaningless without it, and browsers drop such a
+        cookie outright, so that case forces it on.
+        """
+        if self.session_cookie_samesite == "none":
+            return True
         return not self.public_app_url.startswith("http://")
 
     @property

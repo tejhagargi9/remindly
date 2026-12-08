@@ -200,7 +200,7 @@ Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cos
 - [x] **Phase 1d (`/remindly`):** private nudges with sources; Add / Add all / Not useful / Copy / Edit buttons; one-click "Post" as the user via a channel webhook (Copy instead when Manage Webhooks is off)
 - [x] **Phase 2a (Slack install):** app manifest, OAuth install and per-member connect in one flow, tokens encrypted at rest, Redis-backed single-use OAuth state, uninstall and token-revocation handling, Enterprise Grid keys
 - [x] **Phase 2b (Slack live search):** the check engine takes a pluggable evidence source; Slack's `assistant.search.context` searched as the person, merged with the same rank fusion and recency decay, paced under Slack's per-member limit, never cached and never stored; `/remindly <message>` replies with real nudges
-- [x] **Phase 2c (Slack `/remindly`):** Block Kit modal opened inside the `trigger_id` window, your message editable in place, Add / Not useful / Check again, and Send that posts as you with your own token; the view carries its own state, so nothing is kept server-side
+- [x] **Phase 2c (Slack `/remindly`):** Block Kit modal opened inside the `trigger_id` window, your message editable in place, one line per nudge with Add beside it, Check again, and Send that posts as you with your own token; the view carries its own state, so nothing is kept server-side, and sending without adding is the dismissal
 - [ ] **V0.5 (Slack):** dashboard
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch
 - [ ] **Later:** GitHub source, Slack Marketplace, Microsoft Teams, Outlook, Telegram, WhatsApp

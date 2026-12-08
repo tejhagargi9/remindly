@@ -28,6 +28,7 @@ import {
   SignedOut,
 } from "@/lib/dashboard-api";
 import { duration, percent, RANGES } from "@/lib/dashboard-format";
+import { clearSignedIn, markSignedIn } from "@/lib/dashboard-marker";
 
 type State =
   | { status: "loading" }
@@ -48,9 +49,13 @@ export default function DashboardPage() {
         getMe(where),
         getOverview(period, where),
       ]);
+      // Lets the website send you here instead of showing the landing page.
+      markSignedIn();
       setState({ status: "ready", me, data });
     } catch (e) {
       if (e instanceof SignedOut) {
+        // The session is gone, so the website should stop redirecting here.
+        clearSignedIn();
         const params = new URLSearchParams(window.location.search);
         // The API says a session was created, yet it won't authenticate us:
         // the cookie was set and the browser declined to send it back.
@@ -99,6 +104,7 @@ export default function DashboardPage() {
                 size="sm"
                 onClick={async () => {
                   await signOut().catch(() => undefined);
+                  clearSignedIn();
                   setState({ status: "signed-out" });
                 }}
               >

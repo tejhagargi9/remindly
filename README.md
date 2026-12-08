@@ -209,7 +209,13 @@ NEXT_PUBLIC_API_URL=https://<your-tunnel>.ngrok-free.dev
 
 Then `npm run dev` in `apps/web` and open `http://localhost:3000/app`. In production neither is needed: `app.` and `api.remindly.space` share a site, so `lax` works and the cookie stays off cross-site requests.
 
-**Deploying** needs `app.remindly.space` added to the same Vercel project as `remindly.space`; the middleware does the rest.
+**Once you're signed in, the landing page stops being yours.** `/` and `/connected` redirect to the dashboard, and keep doing so until you sign out. That's decided in `src/middleware.ts`, not in the page, so there's no flash of marketing first.
+
+It reads a marker cookie the dashboard writes on this site's own domain. The real session cookie belongs to the API's domain and is HttpOnly, so the website can't see it — and without something it *can* see, gating the landing page would mean a cross-origin API call on every visit, including every anonymous one, on the page that most needs to be fast. The marker carries no identity and grants nothing: forging it gets you the dashboard's sign-in screen, which is where you'd have ended up anyway. The dashboard clears it when the session ends, so an expired session doesn't strand you.
+
+`/privacy`, `/security` and `/terms` are never gated — the dashboard links to them.
+
+**Deploying** needs `app.remindly.space` added to the same Vercel project as `remindly.space`; the middleware does the rest. Set `NEXT_PUBLIC_COOKIE_DOMAIN=.remindly.space` so the marker is readable from both hosts.
 
 ## Environment variables
 

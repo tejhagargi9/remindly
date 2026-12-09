@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # One image for every Python service (API, worker, Discord bot, migrations);
 # docker-compose picks the command.
 FROM python:3.12-slim AS base

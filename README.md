@@ -52,48 +52,105 @@ FastAPI · Slack Bolt for Python · discord.py · arq + Redis · PostgreSQL 16 +
 
 ```
 apps/
-  api/            FastAPI, Slack Bolt app, check engine, dashboard API
-  worker/         backfill, threading, fact extraction, embeddings, supersede, checklist mining
-  discord_bot/    gateway ingest, /remindly command, modals, buttons
-  dashboard/      Next.js web app
-packages/prompts/ versioned prompts (classify, extract, judge)
+  web/            Next.js landing site (remindly.space), deployed on Vercel
+  api/            FastAPI: health checks now; Slack app, check engine, dashboard API later
+  worker/         arq jobs: backfill, threading, fact extraction, embeddings, supersede
+  discord_bot/    discord.py gateway: ingest and the /remindly command
+packages/
+  core/           shared: settings, database models, LLM client (LiteLLM), token crypto, logging
+  prompts/        versioned prompts (classify, extract, judge)
 evals/            golden datasets + Diffscore configs
-infra/            docker-compose, Dockerfiles, Alembic migrations
-slack-manifest.yml
+infra/            docker-compose, Dockerfile, Alembic migrations
+tests/            unit + integration tests for the Python services
 ```
+
+The Python services are one [uv](https://docs.astral.sh/uv/) workspace (root `pyproject.toml`, one `uv.lock`). The dashboard (`app.remindly.space`) will be a separate Next.js app.
 
 ## Local setup
 
-**You need:** Docker, Python 3.12, Node 20+, pnpm, one LLM API key, a test Discord server, and a free test Slack workspace.
+**You need:** Docker, [uv](https://docs.astral.sh/uv/) (it installs Python 3.12+ for you), a free [Groq](https://console.groq.com) API key (`GROQ_API_KEY`) and a [Voyage](https://dashboard.voyageai.com) key (`VOYAGE_API_KEY`), a test Discord server, and a free test Slack workspace. `make` is optional: each Makefile target is a single command you can run directly.
 
 ```bash
 git clone https://github.com/<you>/remindly.git && cd remindly
-cp .env.example .env
-docker compose -f infra/docker-compose.yml up -d        # Postgres (pgvector) + Redis
+cp .env.example .env                 # then fill in API keys as you need them
 
-cd apps/api && python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]" && alembic upgrade head
-uvicorn remindly_api.main:app --reload --port 8000     # API + Slack (Socket Mode)
+# Everything in Docker: Postgres (pgvector), Redis, migrations, API, worker
+docker compose -f infra/docker-compose.yml up -d --build          # = make up
+curl localhost:8000/ready            # {"status":"ok","checks":{"database":"ok","redis":"ok"}}
 
-cd ../worker && arq remindly_worker.WorkerSettings      # new terminal
-cd ../discord_bot && python -m remindly_discord          # new terminal
-cd ../dashboard && pnpm install && pnpm dev              # http://localhost:3000
+# Add the Discord bot once DISCORD_BOT_TOKEN is set
+docker compose -f infra/docker-compose.yml --profile discord up -d --build
 ```
+
+To run a service from your editor instead (faster reloads), start just the databases and use the workspace's virtualenv:
+
+```bash
+docker compose -f infra/docker-compose.yml up -d db redis         # = make deps
+uv sync                                                            # = make install
+uv run alembic -c infra/alembic.ini upgrade head                   # = make migrate
+uv run uvicorn remindly_api.main:app --reload --port 8000
+uv run arq remindly_worker.main.WorkerSettings                     # new terminal
+uv run python -m remindly_discord                                  # new terminal
+```
+
+The landing site is separate: `cd apps/web && npm install && npm run dev`.
 
 ### Discord app
 
-1. In the [Discord Developer Portal](https://discord.com/developers/applications), click **New Application**, then **Bot**, and copy the token to `DISCORD_BOT_TOKEN`.
-2. Turn on **Message Content Intent**.
-3. Under OAuth2, select the scopes `bot` and `applications.commands`. Give it these permissions: View Channels, Read Message History, Send Messages (plus Manage Webhooks only if you turn on "Post via Remindly").
-4. Invite it to your test server and run `/remindly message: PR #412 is up for review`.
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), click **New Application**.
+   - Copy the **Application ID** to `DISCORD_CLIENT_ID`.
+   - Under **OAuth2**, copy the **Client Secret** to `DISCORD_CLIENT_SECRET`.
+2. Under **Bot**, click **Reset Token** and copy the token to `DISCORD_BOT_TOKEN`. Then turn on **Message Content Intent** on the same page.
+3. Optional but handy in development: put your test server's ID in `DISCORD_DEV_GUILD_ID` so slash commands show up instantly. Without it they register globally. (Turn on Developer Mode in Discord, then right-click the server and choose **Copy Server ID**.)
+4. Start the bot with `uv run python -m remindly_discord`, or with Docker using `--profile discord`.
+5. Add it to your server. Open the link from `uv run python -m remindly_discord invite`, or `http://localhost:8000/install/discord` if the API is running. Remindly asks for View Channels, Send Messages and Read Message History, plus Manage Webhooks so `/remindly` can post a checked message for you in one click (untick it on the invite screen to turn posting off).
+6. In the server, run **`/remindly-setup`**. It needs the Manage Server permission. Pick the channels Remindly may read; it reads nothing until you do.
+
+**What Remindly does with servers and channels:**
+- A new server or channel is recorded but **not read** until an admin allows it.
+- Taking a channel off the list deletes what Remindly stored from it.
+- Removing Remindly from a server deletes everything stored for that server, even if the bot was offline at the time; it catches up when it restarts.
 
 ### Slack app
 
-1. At [api.slack.com/apps](https://api.slack.com/apps), click **Create New App**, choose **From manifest**, and paste `slack-manifest.yml`.
-2. Turn on **Socket Mode** for local dev and put the app-level token in `SLACK_APP_TOKEN`.
-3. Add the bot scopes `commands` and `chat:write`. Add the user scopes `chat:write` plus the Real-time Search scopes (check Slack's RTS docs for current names).
-4. **Install to Workspace**, then run `/remindly` in any channel.
-5. For production, set Request URL to `https://api.remindly.space/slack/events` and the OAuth redirect to `https://api.remindly.space/slack/oauth_redirect`.
+Slack only talks to HTTPS URLs, so local development needs a tunnel to your API. There is no Socket Mode path: the OAuth redirect would still have to be HTTPS, so a tunnel is required either way.
+
+1. **Start a tunnel** to port 8000 and keep the terminal open:
+
+   ```bash
+   cloudflared tunnel --url http://localhost:8000     # or: ngrok http 8000
+   ```
+
+   Put the `https://…` URL it prints into `PUBLIC_API_URL` in `.env`. It has to match the app's redirect URL exactly, so if the tunnel URL changes you update both.
+
+2. **Create the app.** At [api.slack.com/apps](https://api.slack.com/apps) click **Create New App** → **From a manifest**, pick your test workspace, and paste `slack-manifest.yml`. Replace every `https://api.remindly.space` in it with your tunnel URL first.
+
+3. **Copy the credentials** from **Settings → Basic Information** into `.env`:
+
+   | In Slack | In `.env` |
+   |---|---|
+   | App Credentials → Client ID | `SLACK_CLIENT_ID` |
+   | App Credentials → Client Secret (**Show**) | `SLACK_CLIENT_SECRET` |
+   | App Credentials → Signing Secret (**Show**) | `SLACK_SIGNING_SECRET` |
+
+   You also need `TOKEN_ENCRYPTION_KEY`; generate one with `uv run python -m remindly_core.crypto`. Slack tokens are stored, and Remindly refuses to store a token it can't encrypt, so the Slack routes stay switched off until that key is set. The API logs `api.slack_disabled` with the names of whatever is missing.
+
+4. **Restart the API**, then open `http://localhost:8000/install/slack` and approve the install. That one link does both jobs: it installs Remindly for the workspace and connects your own account.
+
+5. Run `/remindly <your message>` in a channel. Remindly searches Slack live as you, checks the draft and replies privately with what it is missing. The reply is plain text for now: the modal, the Add buttons and Send-as-you arrive with the rest of V0.5.
+
+6. **For production**, set `PUBLIC_API_URL=https://api.remindly.space` and use the manifest's own URLs. Nothing else changes.
+
+**What Remindly does with Slack:** there is no channel allow-list, because nothing from Slack is stored. A check searches Slack live with the token of the person running it, so it can only see what they can already see. Remindly never asks for the DM search scopes (`search:read.im`, `search:read.mpim`), and a test enforces that. Removing the app deletes everything stored for the workspace, and a revoked token is forgotten rather than retried.
+
+A Slack check calls [`assistant.search.context`](https://docs.slack.dev/reference/methods/assistant.search.context) at most `SLACK_SEARCH_MAX_QUERIES` times: once with the draft itself (the search is semantic) and once with the concrete things it names, a PR number or its rarest words. Results from both are merged with the same rank fusion and recency decay the Discord side uses, so nudges rank alike on either platform. Slack paces a member at about ten searches a minute across every app they use, so Remindly stays under that (`SLACK_SEARCH_PER_MINUTE`) and a check that runs out of budget falls back to its checklist rules rather than failing.
+
+Two things follow from the evidence being live and per-person, and the engine enforces both for any source marked `ephemeral` (see `packages/core/src/remindly_core/check/evidence.py`):
+
+- **Nothing is cached.** Two members see different things in Slack, so a cache keyed by the draft would hand one person's results to another. Only Discord checks reuse `CHECK_CACHE_SECONDS`.
+- **No nudge text is written down.** A nudge's wording paraphrases what the search found, so for Slack the stored row keeps the kind, the confidence and a permalink and nothing more. That is all the feedback loop and the dashboard need, and it keeps "nothing from Slack is stored" true of the database as well as the search.
+
+If Slack's search is unavailable for a workspace or the person's token no longer carries the scopes, the check says so and what to do about it instead of reporting a clean draft.
 
 ## Environment variables
 
@@ -102,25 +159,44 @@ cd ../dashboard && pnpm install && pnpm dev              # http://localhost:3000
 | `DATABASE_URL`, `REDIS_URL` | Storage and queue |
 | `LLM_CLASSIFY_MODEL`, `LLM_EXTRACT_MODEL`, `LLM_JUDGE_MODEL`, `EMBEDDING_MODEL` | Model IDs via LiteLLM |
 | `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | Discord |
-| `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET`, `SLACK_APP_TOKEN` | Slack |
-| `TOKEN_ENCRYPTION_KEY`, `JWT_SECRET` | Security |
+| `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET` | Slack. All three plus `TOKEN_ENCRYPTION_KEY` are needed, or the Slack routes aren't mounted |
+| `SLACK_SEARCH_MAX_QUERIES`, `SLACK_SEARCH_LIMIT`, `SLACK_SEARCH_DAYS` | Slack live search: calls per check (default `2`), results per call (max and default `20`), how far back to look (default `90` days, `0` for all of it) |
+| `SLACK_SEARCH_PER_MINUTE`, `SLACK_SEARCH_TIMEOUT_SECONDS` | Searches a member may spend in a minute (default `8`, under Slack's ~10) and how long one may take (default `4`) |
+| `TOKEN_ENCRYPTION_KEY`, `JWT_SECRET` | Security. `TOKEN_ENCRYPTION_KEY` encrypts stored Slack tokens: `uv run python -m remindly_core.crypto` |
 | `PUBLIC_API_URL`, `PUBLIC_APP_URL` | `https://api.remindly.space`, `https://app.remindly.space` |
 | `CHECK_CONFIDENCE_THRESHOLD` | Minimum confidence to show a nudge (default `0.6`) |
+| `CHECK_MAX_NUDGES` | Most nudges shown per check (default `3`) |
+| `CHECK_CACHE_SECONDS` | Same draft in the same channel reuses the result for this long (default `600`) |
+| `CHECK_LLM_MAX_WAIT_SECONDS` | Longest a check waits for the LLM rate budget before falling back (default `4`) |
+| `INTERNAL_API_TOKEN` | Shared secret for `/internal/*`; required in production |
 
 ## Development
 
 ```bash
-make test     # unit + integration (recorded LLM responses)
-make evals    # Diffscore regression suite
-make lint     # ruff, mypy, eslint, tsc
+make test        # unit + integration tests (integration needs `make deps`)
+make test-unit   # unit tests only, nothing needs to be running
+make lint        # ruff, format check, mypy, and model/migration drift check
+make migration m="add foo"   # new Alembic migration from model changes
 ```
+
+CI (`.github/workflows/backend.yml`) runs lint, migrations and all tests against Postgres + Redis on every push and pull request.
+
+The memory pipeline works like this: the bot stores messages from allowed channels → the worker groups them into conversations → once a conversation has been quiet for `EXTRACTION_QUIET_SECONDS`, the model extracts facts (each linked to the message that proves it) → facts are embedded with Voyage and checked against older ones, which are marked superseded when replaced. Edits and deletes re-run extraction for that conversation. Calls are paced under `LLM_TOKENS_PER_MINUTE` for Groq's free tier. If an embedding call is rate limited (Voyage's free tier without a payment method allows about 3 requests a minute), the retry finishes the embedding without extracting again.
+
+That pipeline is Discord's. Slack has no pipeline: a check searches Slack at the moment it runs (`apps/api/src/remindly_api/slack/search.py`) and keeps nothing, so there is nothing to ingest, group, extract or embed.
 
 Quality targets: nudge precision ≥ 70%, false alarms ≤ 10%, p95 ≤ 3 s, cost ≤ $0.002 per check.
 
 ## Roadmap
 
-- [ ] **V0.1 (Discord):** ingest + backfill, memory pipeline, check engine, `/remindly` with nudges
-- [ ] **V0.5 (Slack):** Bolt app, Block Kit modal, live Real-time Search, Add + Send as user, dashboard
+- [x] **Phase 0 (foundation):** uv workspace, shared core, database schema + migrations, Docker stack, API/worker/bot skeletons, CI
+- [x] **Phase 1a (Discord install):** install/uninstall tracking, `/remindly-setup` channel allow-list, install link
+- [x] **Phase 1b (Discord memory):** live message ingest + history backfill, conversation grouping, fact extraction (Groq `gpt-oss`), Voyage embeddings (`voyage-3.5-lite`, 1024 dims), superseding outdated facts, secret redaction
+- [x] **Phase 1c (check engine):** skip casual → classify → entities → retrieve (vector + keyword + entity + channel, RRF, recency) → rule checklist → LLM judge with fallbacks → rank; `POST /internal/check`, nudge feedback, drafts never stored
+- [x] **Phase 1d (`/remindly`):** private nudges with sources; Add / Add all / Not useful / Copy / Edit buttons; one-click "Post" as the user via a channel webhook (Copy instead when Manage Webhooks is off)
+- [x] **Phase 2a (Slack install):** app manifest, OAuth install and per-member connect in one flow, tokens encrypted at rest, Redis-backed single-use OAuth state, uninstall and token-revocation handling, Enterprise Grid keys
+- [x] **Phase 2b (Slack live search):** the check engine takes a pluggable evidence source; Slack's `assistant.search.context` searched as the person, merged with the same rank fusion and recency decay, paced under Slack's per-member limit, never cached and never stored; `/remindly <message>` replies with real nudges
+- [ ] **V0.5 (Slack):** Block Kit modal, Add + Send as user, dashboard
 - [ ] **V1.0:** public install pages, checklist mining, billing, evals in CI, launch
 - [ ] **Later:** GitHub source, Slack Marketplace, Microsoft Teams, Outlook, Telegram, WhatsApp
 

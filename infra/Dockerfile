@@ -36,3 +36,7 @@ RUN --mount=type=cache,id=s/e8a67b1f-bee5-4854-9bfe-69f7a4ad1f3c-/root/.cache/uv
 
 RUN useradd --create-home --uid 10001 remindly
 USER remindly
+
+# Shell form so $PORT is expanded by the shell; Railway and docker-compose
+# both override this for the worker/discord_bot/migrate services.
+CMD uvicorn remindly_api.main:app --host 0.0.0.0 --port ${PORT:-8000}

@@ -81,6 +81,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sessionmaker = sessionmaker
     app.state.redis = redis
 
+    @app.get("/", tags=["health"])
+    async def root() -> dict[str, str]:
+        """Says what's answering, so the bare domain isn't a 404."""
+        return {"service": "remindly-api", "version": __version__}
+
     @app.get("/health", tags=["health"])
     async def health() -> dict[str, str]:
         """Liveness: the process is up. Doesn't touch dependencies."""

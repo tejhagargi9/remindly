@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # One image for every Python service (API, worker, Discord bot, migrations);
 # docker-compose picks the command.
 FROM python:3.12-slim AS base
@@ -18,7 +19,7 @@ COPY packages/core/pyproject.toml packages/core/pyproject.toml
 COPY apps/api/pyproject.toml apps/api/pyproject.toml
 COPY apps/worker/pyproject.toml apps/worker/pyproject.toml
 COPY apps/discord_bot/pyproject.toml apps/discord_bot/pyproject.toml
-RUN --mount=type=cache,target=/root/.cache/uv \
+RUN --mount=type=cache,id=s/e8a67b1f-bee5-4854-9bfe-69f7a4ad1f3c-/root/.cache/uv,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-workspace \
       --package remindly-api --package remindly-worker --package remindly-discord
 
@@ -29,9 +30,13 @@ COPY apps/worker apps/worker
 COPY apps/discord_bot apps/discord_bot
 COPY infra/alembic.ini infra/alembic.ini
 COPY infra/migrations infra/migrations
-RUN --mount=type=cache,target=/root/.cache/uv \
+RUN --mount=type=cache,id=s/e8a67b1f-bee5-4854-9bfe-69f7a4ad1f3c-/root/.cache/uv,target=/root/.cache/uv \
     uv sync --frozen --no-dev \
       --package remindly-api --package remindly-worker --package remindly-discord
 
 RUN useradd --create-home --uid 10001 remindly
 USER remindly
+
+# Shell form so $PORT is expanded by the shell; Railway and docker-compose
+# both override this for the worker/discord_bot/migrate services.
+CMD uvicorn remindly_api.main:app --host 0.0.0.0 --port ${PORT:-8000}

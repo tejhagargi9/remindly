@@ -105,11 +105,42 @@ class Settings(BaseSettings):
     public_api_url: str = "http://localhost:8000"
     public_app_url: str = "http://localhost:3000"
 
+    # Dashboard sign-in ("Sign in with Slack", OpenID Connect)
+    session_ttl_hours: int = Field(default=24 * 14, gt=0)
+    session_cookie_name: str = "remindly_session"
+    # Left empty in development, where the API and the dashboard are both on
+    # localhost. In production both are subdomains of one site, so the cookie
+    # needs the parent domain (".remindly.space") to be sent to the API.
+    session_cookie_domain: str | None = None
+    # "lax" everywhere it can be: in production the dashboard and the API are
+    # both *.remindly.space, so Lax costs nothing and keeps the cookie off
+    # cross-site requests. Local development is the exception — the dashboard
+    # is on localhost but Slack demands an HTTPS callback, so the cookie ends
+    # up on the tunnel's domain and the two are cross-site. "none" there, which
+    # the validator below ties to HTTPS.
+    session_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    # Where signing in lands, under PUBLIC_APP_URL. "/" in production, where
+    # app.remindly.space is the dashboard; "/app" in development, where the
+    # dashboard shares localhost:3000 with the marketing site. Any sign-in
+    # error arrives as ?error= on this page, so it has to be the dashboard.
+    dashboard_path: str = "/"
+    dashboard_default_days: int = Field(default=30, gt=0)
+
     # Observability (each is off unless configured)
     sentry_dsn: SecretStr | None = None
     langfuse_public_key: str | None = None
     langfuse_secret_key: SecretStr | None = None
     langfuse_host: str = "https://cloud.langfuse.com"
+
+    @model_validator(mode="after")
+    def _keep_the_session_cookie_sane(self) -> Settings:
+        if self.environment == "production" and self.session_cookie_samesite == "none":
+            raise ValueError(
+                "SESSION_COOKIE_SAMESITE=none is for local development only: in "
+                "production the dashboard and the API share a site, so 'lax' works "
+                "and keeps the session cookie off cross-site requests."
+            )
+        return self
 
     @model_validator(mode="after")
     def _require_production_secrets(self) -> Settings:
@@ -122,6 +153,22 @@ class Settings(BaseSettings):
             if missing:
                 raise ValueError(f"Missing required production settings: {', '.join(missing)}")
         return self
+
+    @property
+    def session_cookie_secure(self) -> bool:
+        """Only over HTTPS, except on a local http:// dashboard.
+
+        SameSite=None is meaningless without it, and browsers drop such a
+        cookie outright, so that case forces it on.
+        """
+        if self.session_cookie_samesite == "none":
+            return True
+        return not self.public_app_url.startswith("http://")
+
+    @property
+    def dashboard_origins(self) -> list[str]:
+        """Who may call the API from a browser with cookies attached."""
+        return [self.public_app_url.rstrip("/")]
 
     @property
     def langfuse_enabled(self) -> bool:

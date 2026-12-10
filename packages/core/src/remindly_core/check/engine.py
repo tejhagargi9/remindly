@@ -121,11 +121,15 @@ def draft_hash(settings: Settings, request: CheckRequest) -> str:
 
 
 async def quiet_kinds(session: AsyncSession, workspace_id: uuid.UUID, user: str) -> set[NudgeKind]:
-    """Kinds of nudge this user keeps dismissing."""
+    """Kinds of nudge this user keeps telling us are not useful.
+
+    Only what they said outright. DISMISSED is the weak signal of sending
+    without acting on a nudge, which happens for all sorts of reasons — they
+    fixed it another way, or it simply didn't apply this once. Going quiet
+    about a whole kind of nudge needs better evidence than that.
+    """
     since = datetime.now(UTC) - timedelta(days=QUIET_DAYS)
-    negative = func.count().filter(
-        Feedback.action.in_([FeedbackAction.DISMISSED, FeedbackAction.NOT_USEFUL])
-    )
+    negative = func.count().filter(Feedback.action == FeedbackAction.NOT_USEFUL)
     positive = func.count().filter(
         Feedback.action.in_([FeedbackAction.ADDED, FeedbackAction.USEFUL])
     )

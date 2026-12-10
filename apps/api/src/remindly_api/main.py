@@ -1,5 +1,6 @@
-"""Remindly API: health checks, the install links, the Slack app, and the check
-engine (/internal/*, called by the Discord bot and the Slack app)."""
+"""Remindly API: health checks, the install links, the Slack app, the dashboard
+(sign-in and its numbers), and the check engine (/internal/*, called by the
+Discord bot and the Slack app)."""
 
 from __future__ import annotations
 
@@ -10,10 +11,11 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
-from remindly_api import slack
+from remindly_api import dashboard, slack
 from remindly_core import __version__, db, redis_client
 from remindly_core.check import (
     CheckRequest,
@@ -32,6 +34,10 @@ from remindly_core.observability import configure_observability, get_logger
 from remindly_core.slack_links import install_url as slack_install_url
 
 log = get_logger(__name__)
+
+# Registered on the Discord application's OAuth2 page: Discord refuses any
+# redirect_uri it has not been told about.
+DISCORD_CALLBACK_PATH = "/install/discord/callback"
 
 
 class FeedbackBody(BaseModel):
@@ -114,7 +120,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=503,
                 content={"error": "Discord install isn't configured (DISCORD_CLIENT_ID)."},
             )
-        return RedirectResponse(invite_url(settings.discord_client_id), status_code=307)
+        return RedirectResponse(
+            invite_url(
+                settings.discord_client_id,
+                redirect_uri=f"{settings.public_api_url.rstrip('/')}{DISCORD_CALLBACK_PATH}",
+            ),
+            status_code=307,
+        )
+
+    @app.get(DISCORD_CALLBACK_PATH, tags=["install"], response_model=None)
+    async def discord_installed(
+        code: str | None = None, error: str | None = None
+    ) -> RedirectResponse:
+        """Where Discord returns the admin once they've added Remindly.
+
+        There is nothing to exchange the code for: the bot is recorded when it
+        joins the guild, over the gateway. This exists so that authorising ends
+        somewhere that says what to do next, rather than on Discord's own
+        screen. The code is dropped here rather than carried into the website.
+        """
+        app_url = settings.public_app_url.rstrip("/")
+        if error or code is None:
+            # Cancelled, or Discord sent us back without one. Either way there
+            # is nothing to celebrate, so don't claim an install happened.
+            return RedirectResponse(f"{app_url}/#install", status_code=303)
+        return RedirectResponse(f"{app_url}/connected?platform=discord", status_code=303)
 
     @app.get("/install/slack", tags=["install"], response_model=None)
     async def install_slack() -> RedirectResponse | JSONResponse:
@@ -142,6 +172,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
     else:
         log.warning("api.slack_disabled", missing=settings.missing_slack_settings())
+
+    # The dashboard is a separate origin calling this one with a cookie, so it
+    # needs naming explicitly: credentialed requests may not use a wildcard.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.dashboard_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        # ngrok-skip-browser-warning is for development: a free tunnel answers
+        # browser-looking requests with its own warning page, which carries no
+        # CORS headers, so the dashboard sends the header that skips it.
+        allow_headers=["content-type", "ngrok-skip-browser-warning"],
+    )
+    app.include_router(dashboard.auth.create_router(settings, sessionmaker, redis))
+    if settings.discord_client_id and settings.discord_client_secret:
+        app.include_router(dashboard.discord_auth.create_router(settings, sessionmaker, redis))
+    app.include_router(dashboard.routes.create_router(settings, sessionmaker, redis))
 
     async def evidence_source(body: CheckRequest) -> EvidenceSource | None:
         """Where this check's evidence comes from.

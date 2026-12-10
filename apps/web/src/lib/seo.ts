@@ -57,7 +57,10 @@ export function absoluteUrl(path = "/") {
   return new URL(path, site.url).toString();
 }
 
-/** Public pages, used by sitemap.ts. Add every new indexable page here. */
+/**
+ * Public pages, used by sitemap.ts. Add every new indexable page here.
+ * The dashboard (/app) is deliberately absent: it is signed-in only.
+ */
 export const publicPages: { path: string; changeFrequency: "weekly" | "monthly" | "yearly"; priority: number }[] = [
   { path: "/", changeFrequency: "weekly", priority: 1 },
   { path: "/security", changeFrequency: "monthly", priority: 0.6 },

@@ -1,4 +1,4 @@
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
@@ -34,7 +34,28 @@ async def test_install_endpoint_redirects_to_discord(settings: Settings) -> None
     settings.discord_client_id = "123"
     response = await _get(settings, "/install/discord")
     assert response.status_code == 307
-    assert response.headers["location"] == invite_url("123")
+    callback = f"{settings.public_api_url.rstrip('/')}/install/discord/callback"
+    assert response.headers["location"] == invite_url("123", redirect_uri=callback)
+    # Without these Discord adds the bot and leaves the admin on its own
+    # screen, with nothing saying what to do next.
+    assert "response_type=code" in response.headers["location"]
+    assert quote(callback, safe="") in response.headers["location"]
+
+
+async def test_discord_callback_sends_you_somewhere_useful(settings: Settings) -> None:
+    response = await _get(settings, "/install/discord/callback?code=abc&guild_id=1")
+    assert response.status_code == 303
+    assert response.headers["location"] == (
+        f"{settings.public_app_url.rstrip('/')}/connected?platform=discord"
+    )
+
+
+async def test_a_cancelled_discord_install_doesnt_claim_success(settings: Settings) -> None:
+    """Discord returns an error, or no code at all, when someone backs out."""
+    for query in ("?error=access_denied", ""):
+        response = await _get(settings, f"/install/discord/callback{query}")
+        assert response.status_code == 303
+        assert response.headers["location"].endswith("/#install")
 
 
 async def test_install_endpoint_without_config(settings: Settings) -> None:

@@ -32,6 +32,9 @@ export function middleware(request: NextRequest) {
     // Already rewritten (an internal navigation), or something that isn't a page.
     if (pathname === "/app" || pathname.startsWith("/app/"))
       return NextResponse.next();
+    // Installing ends here, because the API only knows PUBLIC_APP_URL. The
+    // page it wants is the website's, which has no copy under /app.
+    if (pathname === "/connected") return NextResponse.next();
     const url = request.nextUrl.clone();
     url.pathname = `/app${pathname === "/" ? "" : pathname}`;
     return NextResponse.rewrite(url);

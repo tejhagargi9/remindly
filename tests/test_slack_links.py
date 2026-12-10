@@ -12,8 +12,10 @@ from typing import Any
 import pytest
 import yaml
 
+from remindly_api.dashboard.auth import CALLBACK_PATH
 from remindly_core.slack_links import (
     BOT_SCOPES,
+    SIGN_IN_SCOPES,
     USER_SCOPES,
     install_url,
     missing_scopes,
@@ -34,7 +36,13 @@ def manifest() -> dict[str, Any]:
 def test_manifest_scopes_match_the_code(manifest: dict[str, Any]) -> None:
     scopes = manifest["oauth_config"]["scopes"]
     assert scopes["bot"] == list(BOT_SCOPES)
-    assert scopes["user"] == list(USER_SCOPES)
+    assert scopes["user"] == list(USER_SCOPES) + list(SIGN_IN_SCOPES)
+
+
+def test_signing_in_never_widens_a_token() -> None:
+    """The dashboard sign-in asks who you are; the connect flow asks for work."""
+    assert not set(SIGN_IN_SCOPES) & set(USER_SCOPES)
+    assert set(SIGN_IN_SCOPES) <= {"openid", "profile", "email"}
 
 
 def test_remindly_never_asks_to_read_dms(manifest: dict[str, Any]) -> None:
@@ -64,7 +72,8 @@ def test_manifest_urls_are_https_and_point_at_one_path(manifest: dict[str, Any])
     assert all(url.startswith("https://") for url in urls)
     assert all(url.endswith("/slack/events") for url in urls)
     redirects = manifest["oauth_config"]["redirect_urls"]
-    assert redirects == [f"{urls[0].removesuffix('/slack/events')}/slack/oauth_redirect"]
+    api = urls[0].removesuffix("/slack/events")
+    assert redirects == [f"{api}/slack/oauth_redirect", f"{api}{CALLBACK_PATH}"]
 
 
 def test_install_url_is_remindlys_own_route() -> None:

@@ -40,6 +40,8 @@ features:
 oauth_config:
   redirect_urls:
     - https://api.remindly.space/slack/oauth_redirect
+    # "Sign in with Slack" for the dashboard.
+    - https://api.remindly.space/auth/slack/callback
   scopes:
     # What the bot itself can do.
     bot:
@@ -52,6 +54,10 @@ oauth_config:
       - search:read.public
       - search:read.private
       - search:read.users
+      # Dashboard sign-in only: who you are. Asked for by the sign-in alone,
+      # never by the connect flow above.
+      - openid
+      - profile
 
 settings:
   event_subscriptions:

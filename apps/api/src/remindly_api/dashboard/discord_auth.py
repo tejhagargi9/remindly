@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from remindly_api.dashboard.auth import (
     STATE_PREFIX,
     STATE_TTL_SECONDS,
+    _install_url,
     _landing,
     set_session_cookie,
     sign_in_keeping_the_other,
@@ -144,8 +145,9 @@ def create_router(
         workspaces = await _installed_guilds(sessionmaker, guild_ids)
         if not workspaces:
             # They're signed in to Discord, but Remindly is in none of their
-            # servers — or in none they share with it.
-            return RedirectResponse(_landing(settings, error="not_installed"), 302)
+            # servers — or in none they share with it. Adding it is the fix.
+            log.info("dashboard.login_not_installed", platform="discord")
+            return RedirectResponse(_install_url(settings, "discord"), 302)
 
         token = await sign_in_keeping_the_other(
             redis,

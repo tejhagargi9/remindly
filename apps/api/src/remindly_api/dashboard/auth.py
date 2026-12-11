@@ -69,6 +69,15 @@ def _landing(settings: Settings, *, error: str | None = None) -> str:
     return f"{base}/?{query}"
 
 
+def _install_url(settings: Settings, platform: str) -> str:
+    """This API's own install route for a platform ("slack" or "discord").
+
+    Where a sign-in goes when Remindly isn't installed: the route sends on to
+    the platform's Allow / Add to server page, which is what actually fixes it.
+    """
+    return f"{settings.public_api_url.rstrip('/')}/install/{platform}"
+
+
 async def exchange(settings: Settings, code: str) -> dict[str, Any]:
     """Swap the code for the identity claims. Raises on anything unexpected."""
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
@@ -261,8 +270,11 @@ def create_router(
                 ).scalar_one_or_none()
             )
         if workspace is None or not installed:
-            # Signed in to Slack, but Remindly isn't in this workspace.
-            return RedirectResponse(_landing(settings, error="not_installed"), 302)
+            # Signed in to Slack, but Remindly isn't in this workspace (never
+            # added, or its data was deleted). Signing in can't fix that, so go
+            # on to the step that does instead of stopping at an error.
+            log.info("dashboard.login_not_installed", platform="slack")
+            return RedirectResponse(_install_url(settings, "slack"), 302)
 
         token = await sign_in_keeping_the_other(
             redis,

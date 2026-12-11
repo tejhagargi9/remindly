@@ -957,3 +957,78 @@ async def test_finding_your_discord_servers_runs_on_postgres(
     found = await discord_auth._installed_guilds(sessionmaker, ["G1", "G2", "G3", "T9"])
     assert found == [also, yes]  # by name: Alpha, then Zeta
     assert await discord_auth._installed_guilds(sessionmaker, []) == []
+
+
+async def test_installing_from_slack_signs_the_installer_in(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    dash_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Slack's Allow step already says who and where; asking them to sign in
+    straight afterwards only adds Slack's "Accept and Continue" screen."""
+    from types import SimpleNamespace
+
+    from slack_bolt.response import BoltResponse
+    from slack_sdk.web.async_client import AsyncWebClient
+
+    from remindly_api.slack import app as slack_app
+
+    workspace_id = await make_workspace(sessionmaker, team="T1")
+
+    async def auth_test(self: AsyncWebClient, **_: Any) -> dict[str, str]:
+        return {"user": "tej"}
+
+    monkeypatch.setattr(AsyncWebClient, "auth_test", auth_test)
+
+    async def bolt_success(args: Any) -> BoltResponse:
+        return BoltResponse(status=200, body="ok", headers={"Set-Cookie": "state=; Max-Age=0"})
+
+    args = SimpleNamespace(
+        installation=SimpleNamespace(
+            team_id="T1", enterprise_id=None, user_id="U1", user_token="xoxp-1", bot_token=None
+        ),
+        request=SimpleNamespace(headers={}),
+        default=SimpleNamespace(success=bolt_success),
+    )
+    success = slack_app._signed_in_after_install(dash_settings, sessionmaker, redis)
+    response = await success(args)  # type: ignore[arg-type]
+
+    cookies = response.headers["set-cookie"]
+    assert cookies[0] == "state=; Max-Age=0"  # Bolt's own cookie is kept
+    ours = cookies[1]
+    assert ours.startswith(f"{dash_settings.session_cookie_name}=")
+    assert "httponly" in ours.lower()
+
+    token = ours.split(";", 1)[0].split("=", 1)[1]
+    session = await sessions.read(redis, token)
+    assert session is not None
+    assert session.workspace_id == workspace_id
+    assert session.external_user_id == "U1" and session.name == "tej"
+    await sessions.end(redis, token)
+
+
+async def test_installing_somewhere_unrecorded_signs_nobody_in(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    dash_settings: Settings,
+) -> None:
+    from types import SimpleNamespace
+
+    from slack_bolt.response import BoltResponse
+
+    from remindly_api.slack import app as slack_app
+
+    async def bolt_success(args: Any) -> BoltResponse:
+        return BoltResponse(status=200, body="ok")
+
+    args = SimpleNamespace(
+        installation=SimpleNamespace(
+            team_id="TNOWHERE", enterprise_id=None, user_id="U1", user_token=None, bot_token=None
+        ),
+        request=SimpleNamespace(headers={}),
+        default=SimpleNamespace(success=bolt_success),
+    )
+    success = slack_app._signed_in_after_install(dash_settings, sessionmaker, redis)
+    response = await success(args)  # type: ignore[arg-type]
+    assert "set-cookie" not in response.headers

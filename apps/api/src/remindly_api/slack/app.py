@@ -8,8 +8,10 @@ Discord bot keeps its command apart from `bot.py`.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from http.cookies import SimpleCookie
 from typing import Any
 
+from fastapi import Response
 from redis.asyncio import Redis
 from slack_bolt.async_app import AsyncApp
 from slack_bolt.context.async_context import AsyncBoltContext
@@ -20,9 +22,13 @@ from slack_bolt.oauth.async_callback_options import (
 )
 from slack_bolt.oauth.async_oauth_settings import AsyncOAuthSettings
 from slack_bolt.response import BoltResponse
+from slack_sdk.errors import SlackApiError
+from slack_sdk.web.async_client import AsyncWebClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from remindly_api.dashboard.auth import _landing as dashboard_landing
+from remindly_api.dashboard.auth import set_session_cookie, sign_in_keeping_the_other
 from remindly_api.slack import remindly_command
 from remindly_api.slack.installation_store import PostgresInstallationStore
 from remindly_api.slack.state_store import RedisOAuthStateStore
@@ -30,7 +36,7 @@ from remindly_core import slack_installs
 from remindly_core.config import Settings
 from remindly_core.crypto import TokenCipher
 from remindly_core.db import session_scope
-from remindly_core.models import Platform
+from remindly_core.models import Platform, Workspace
 from remindly_core.observability import get_logger
 from remindly_core.slack_links import BOT_SCOPES, USER_SCOPES
 from remindly_core.workspaces import remove_workspace
@@ -38,9 +44,92 @@ from remindly_core.workspaces import remove_workspace
 log = get_logger(__name__)
 
 
-async def _default_success(args: AsyncSuccessArgs) -> BoltResponse:
-    """Bolt's own success handling, which sends people on to success_url."""
-    return await args.default.success(args)
+def _signed_in_after_install(
+    settings: Settings,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+) -> Callable[[AsyncSuccessArgs], Awaitable[BoltResponse]]:
+    """Bolt's own success page, plus a dashboard session for the installer.
+
+    Slack's Allow step has already said who they are and which workspace they
+    installed into, which is all "Sign in with Slack" would establish. Without
+    this, someone who installs (or reinstalls after deleting everything) is
+    sent through Slack's "Accept and Continue" screen straight afterwards.
+    """
+
+    async def success(args: AsyncSuccessArgs) -> BoltResponse:
+        response = await args.default.success(args)
+        try:
+            cookie = await _installer_session_cookie(settings, sessionmaker, redis, args)
+        except Exception:
+            # The install worked; only the shortcut didn't. Signing in still does.
+            log.exception("slack.install_sign_in_failed")
+            return response
+        if cookie:
+            response.headers.setdefault("set-cookie", [])
+            response.headers["set-cookie"] = [*response.headers["set-cookie"], cookie]
+        return response
+
+    return success
+
+
+async def _installer_session_cookie(
+    settings: Settings,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    args: AsyncSuccessArgs,
+) -> str | None:
+    """The Set-Cookie value that signs the installer in, or None."""
+    installation = args.installation
+    team_id = installation.team_id or installation.enterprise_id
+    if not team_id or not installation.user_id:
+        return None
+    async with sessionmaker() as db:
+        workspace_id = (
+            await db.execute(
+                select(Workspace.id).where(
+                    Workspace.platform == Platform.SLACK, Workspace.external_id == team_id
+                )
+            )
+        ).scalar_one_or_none()
+    if workspace_id is None:
+        return None
+
+    # Their display handle for the dashboard header. Slack's install response
+    # carries only the user id; auth.test with their own token adds the name.
+    name = installation.user_id
+    token = installation.user_token or installation.bot_token
+    if token:
+        try:
+            who = await AsyncWebClient(token=token, timeout=5).auth_test()
+            name = str(who.get("user") or name)
+        except SlackApiError:
+            pass
+
+    existing = SimpleCookie()
+    for header in args.request.headers.get("cookie", []):
+        existing.load(header)
+    current = existing.get(settings.session_cookie_name)
+
+    session_token = await sign_in_keeping_the_other(
+        redis,
+        sessionmaker,
+        cookie=current.value if current else None,
+        workspace_ids=[workspace_id],
+        platform=Platform.SLACK,
+        external_user_id=installation.user_id,
+        name=name,
+        ttl_seconds=settings.session_ttl_hours * 3600,
+    )
+    # Built by the same helper the sign-in route uses, so the attributes match.
+    # Bolt's Starlette adapter re-sets every cookie as Secure, HttpOnly and
+    # SameSite=Lax (keeping domain and max-age), which is production's own
+    # setting; local development's SameSite=None is lost, so a local dashboard
+    # on another site may still ask you to sign in once.
+    carrier = Response()
+    set_session_cookie(carrier, settings, session_token)
+    log.info("dashboard.signed_in", workspace_id=str(workspace_id), via="slack_install")
+    return carrier.headers["set-cookie"]
 
 
 def _back_to_dashboard(url: str) -> Callable[[AsyncFailureArgs], Awaitable[BoltResponse]]:
@@ -98,7 +187,7 @@ def build_slack_app(
         # and offers to install again, rather than Bolt's bare "Oops" page.
         # (Bolt takes a failure_url but its renderer never uses it.)
         callback_options=AsyncCallbackOptions(
-            success=_default_success,
+            success=_signed_in_after_install(settings, sessionmaker, redis),
             failure=_back_to_dashboard(dashboard_landing(settings, error="install_cancelled")),
         ),
         # Straight to Slack's consent screen: the website's "Add to Slack"

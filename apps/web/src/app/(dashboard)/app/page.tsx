@@ -252,7 +252,11 @@ function Ready({
       )}
 
       {me.is_admin ? (
-        <DangerZone workspace={data.workspace} workspaceId={me.workspace_id} />
+        <DangerZone
+          workspace={data.workspace}
+          workspaceId={me.workspace_id}
+          platform={data.platform}
+        />
       ) : null}
     </div>
   );

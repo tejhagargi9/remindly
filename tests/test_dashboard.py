@@ -451,25 +451,29 @@ async def test_a_replayed_token_cannot_sign_in(
     assert "set-cookie" not in response.headers
 
 
-async def test_a_workspace_without_remindly_cannot_sign_in(
+async def test_a_workspace_without_remindly_is_sent_to_install_it(
     client: httpx.AsyncClient,
     sessionmaker: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Signing in can't fix "not installed"; installing can, so go there.
     await make_workspace(sessionmaker, team="T1", installed=False)
     slack_says(monkeypatch, team="T1")
     state = await start_login(client)
     response = await client.get(auth.CALLBACK_PATH, params={"code": "c", "state": state})
-    assert _landing_error(response) == "not_installed"
+    assert response.status_code == 302
+    assert response.headers["location"] == "https://api.example.test/install/slack"
+    assert "set-cookie" not in response.headers
 
 
-async def test_a_workspace_slack_never_told_us_about_cannot_sign_in(
+async def test_a_workspace_slack_never_told_us_about_is_sent_to_install_it(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     slack_says(monkeypatch, team="TNOWHERE")
     state = await start_login(client)
     response = await client.get(auth.CALLBACK_PATH, params={"code": "c", "state": state})
-    assert _landing_error(response) == "not_installed"
+    assert response.headers["location"] == "https://api.example.test/install/slack"
+    assert "set-cookie" not in response.headers
 
 
 async def test_signing_in_sets_a_cookie_scripts_cannot_read(

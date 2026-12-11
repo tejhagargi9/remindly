@@ -53,5 +53,7 @@ export function middleware(request: NextRequest) {
 
 export const config = {
   // Everything except Next's own assets and the files served from /public.
-  matcher: ["/((?!_next/|.*\.[\w]+$).*)"],
+  // Doubled backslashes: in a plain string "\." is just "." and "\w" is "w",
+  // which left every file but those ending in "w" running through here.
+  matcher: ["/((?!_next/|.*\\.\\w+$).*)"],
 };

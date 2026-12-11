@@ -165,9 +165,16 @@ function Ready({
             {data.workspace}
           </h1>
           <p className="mt-1 text-sm text-subtle">
-            {data.members_connected}{" "}
-            {data.members_connected === 1 ? "person has" : "people have"}{" "}
-            connected their Slack account.
+            {data.platform === "slack" ? (
+              <>
+                {data.members_connected}{" "}
+                {data.members_connected === 1 ? "person has" : "people have"}{" "}
+                connected their Slack account.
+              </>
+            ) : (
+              // Discord has nothing to connect: the whole server can use it.
+              "Everyone on the server can use /remindly."
+            )}
           </p>
         </div>
         {/* Filters in one row above the charts. */}
@@ -187,7 +194,7 @@ function Ready({
       </div>
 
       {!everUsed ? (
-        <Empty days={days} />
+        <Empty days={days} platform={data.platform} />
       ) : (
         <>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -228,14 +235,15 @@ function Ready({
   );
 }
 
-function Empty({ days }: { days: number }) {
+function Empty({ days, platform }: { days: number; platform: string }) {
   return (
     <div className="rounded-2xl border border-border bg-canvas p-8 text-center">
       <h2 className="text-[0.95rem] font-semibold text-fg">
         Nothing in the last {days} days
       </h2>
       <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-subtle">
-        Run <code className="text-fg">/remindly</code> in Slack before you post
+        Run <code className="text-fg">/remindly</code> in{" "}
+        {platform === "discord" ? "Discord" : "Slack"} before you post
         something, and what it finds will show up here.
       </p>
     </div>

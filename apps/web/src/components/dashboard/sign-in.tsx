@@ -16,6 +16,12 @@ const REASONS: Record<string, string> = {
   discord: "Discord couldn't confirm who you are. Try again.",
 };
 
+/** Only rendered after a failed request, so `window` is always there. */
+function isLocal(): boolean {
+  const host = window.location.hostname;
+  return host === "localhost" || host === "127.0.0.1";
+}
+
 export function SignIn({
   reason,
   cookieBlocked,
@@ -58,11 +64,21 @@ export function SignIn({
           <strong className="font-medium">
             You signed in, but your browser blocked the cookie.
           </strong>{" "}
-          The dashboard is on <code>localhost</code> while the API answers on a
-          tunnel, so the session cookie counts as third-party. Allow cross-site
-          cookies for this site — in Brave, click the Shields icon and turn
-          Shields off — then sign in again. Production serves both from{" "}
-          <code>remindly.space</code>, where this doesn&rsquo;t arise.
+          {isLocal() ? (
+            <>
+              The dashboard is on <code>localhost</code> while the API answers
+              on a tunnel, so the session cookie counts as third-party. Allow
+              cross-site cookies for this site — in Brave, click the Shields
+              icon and turn Shields off — then sign in again. Production serves
+              both from <code>remindly.space</code>, where this doesn&rsquo;t
+              arise.
+            </>
+          ) : (
+            <>
+              Allow cookies for <code>remindly.space</code> in your browser
+              settings, then sign in again.
+            </>
+          )}
         </div>
       ) : null}
 

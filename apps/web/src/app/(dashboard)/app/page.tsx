@@ -8,7 +8,7 @@
  * so there is nothing to gain from rendering it ahead of time either.
  */
 import { LogOut, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DailyChart } from "@/components/dashboard/daily-chart";
 import { DangerZone } from "@/components/dashboard/danger-zone";
 import { KindsChart } from "@/components/dashboard/kinds-chart";
@@ -42,7 +42,31 @@ export default function DashboardPage() {
   const [workspace, setWorkspace] = useState<string | undefined>(undefined);
   const [state, setState] = useState<State>({ status: "loading" });
 
+  const signIn = useRef<{ justSignedIn: boolean; error?: string } | null>(null);
+
   const load = useCallback(async (period: number, where?: string) => {
+    // ?signed_in and ?error describe the sign-in that just happened. Read them
+    // once, then drop them from the address: left there, a reload or a trip
+    // back through history after signing out reports a sign-in that's over.
+    // Kept in a ref because load runs again on every period or workspace change.
+    if (signIn.current === null) {
+      const params = new URLSearchParams(window.location.search);
+      signIn.current = {
+        justSignedIn: params.get("signed_in") === "1",
+        error: params.get("error") ?? undefined,
+      };
+      if (params.has("signed_in") || params.has("error")) {
+        params.delete("signed_in");
+        params.delete("error");
+        const query = params.toString();
+        window.history.replaceState(
+          null,
+          "",
+          window.location.pathname + (query ? `?${query}` : "") + window.location.hash,
+        );
+      }
+    }
+    const { justSignedIn, error } = signIn.current;
     try {
       // Together: one round trip's worth of waiting instead of two.
       const [me, data] = await Promise.all([
@@ -56,13 +80,12 @@ export default function DashboardPage() {
       if (e instanceof SignedOut) {
         // The session is gone, so the website should stop redirecting here.
         clearSignedIn();
-        const params = new URLSearchParams(window.location.search);
         // The API says a session was created, yet it won't authenticate us:
         // the cookie was set and the browser declined to send it back.
         setState({
           status: "signed-out",
-          reason: params.get("error") ?? undefined,
-          cookieBlocked: params.get("signed_in") === "1",
+          reason: error,
+          cookieBlocked: justSignedIn,
         });
       } else {
         setState({

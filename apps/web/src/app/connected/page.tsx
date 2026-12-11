@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { ClearReinstall } from "@/components/dashboard/clear-reinstall";
 import { buttonVariants } from "@/components/ui/button";
 import { site } from "@/lib/site";
 import { cn } from "@/lib/utils";
@@ -47,6 +48,7 @@ export default async function ConnectedPage({
   const copy = platform === "discord" ? PLATFORMS.discord : PLATFORMS.slack;
   return (
     <main id="main" className="mx-auto max-w-2xl px-5 py-20 sm:px-8 sm:py-28">
+      <ClearReinstall platform={platform} />
       <p className="text-sm font-medium text-lime-text">Installed</p>
       <h1 className="mt-2 text-balance text-3xl font-semibold tracking-tight text-fg sm:text-4xl">
         Remindly is in your {copy.place}.

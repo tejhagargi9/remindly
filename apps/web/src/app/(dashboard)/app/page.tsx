@@ -28,7 +28,11 @@ import {
   SignedOut,
 } from "@/lib/dashboard-api";
 import { duration, percent, RANGES } from "@/lib/dashboard-format";
-import { clearSignedIn, markSignedIn } from "@/lib/dashboard-marker";
+import {
+  clearSignedIn,
+  clearSlackReinstall,
+  markSignedIn,
+} from "@/lib/dashboard-marker";
 
 type State =
   | { status: "loading" }
@@ -75,6 +79,8 @@ export default function DashboardPage() {
       ]);
       // Lets the website send you here instead of showing the landing page.
       markSignedIn();
+      // Signed in to Slack, so it's installed: no reinstall left to offer.
+      if (me.platforms.includes("slack")) clearSlackReinstall();
       setState({ status: "ready", me, data });
     } catch (e) {
       if (e instanceof SignedOut) {

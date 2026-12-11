@@ -55,8 +55,14 @@ def redirect_uri(settings: Settings) -> str:
     return f"{settings.public_api_url.rstrip('/')}{CALLBACK_PATH}"
 
 
-async def exchange(settings: Settings, code: str) -> dict[str, Any]:
-    """Swap the code for an access token."""
+async def exchange(
+    settings: Settings, code: str, *, redirect_to: str | None = None
+) -> dict[str, Any]:
+    """Swap the code for an access token.
+
+    `redirect_to` must be the redirect_uri the code was issued for: the sign-in
+    callback by default, the install callback for a code from adding the bot.
+    """
     assert settings.discord_client_secret is not None
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         response = await client.post(
@@ -66,7 +72,7 @@ async def exchange(settings: Settings, code: str) -> dict[str, Any]:
                 "client_secret": settings.discord_client_secret.get_secret_value(),
                 "grant_type": "authorization_code",
                 "code": code,
-                "redirect_uri": redirect_uri(settings),
+                "redirect_uri": redirect_to or redirect_uri(settings),
             },
             headers={"content-type": "application/x-www-form-urlencoded"},
         )

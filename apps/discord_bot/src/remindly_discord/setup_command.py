@@ -13,13 +13,12 @@ from remindly_core.observability import get_logger
 from remindly_core.workspaces import (
     get_workspace,
     list_channels,
-    record_install,
     set_allowed_channels,
 )
 from remindly_discord.channels import (
     READABLE_CHANNEL_TYPES,
     missing_read_permissions,
-    readable_channels,
+    record_guild,
 )
 
 if TYPE_CHECKING:
@@ -115,13 +114,7 @@ class SetupView(discord.ui.View):
         async with session_scope(self.bot.sessionmaker) as session:
             workspace = await get_workspace(session, Platform.DISCORD, str(guild.id))
             if workspace is None:  # e.g. the join event was missed
-                workspace = await record_install(
-                    session,
-                    platform=Platform.DISCORD,
-                    external_id=str(guild.id),
-                    name=guild.name,
-                    channels=readable_channels(guild),
-                )
+                workspace = await record_guild(session, guild)
             change = await set_allowed_channels(session, workspace, selected)
 
         cannot_read: dict[str, list[str]] = {}

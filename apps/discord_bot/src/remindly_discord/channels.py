@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import discord
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from remindly_core.workspaces import ChannelInfo
+from remindly_core.models import Platform, Workspace
+from remindly_core.workspaces import ChannelInfo, record_install
 
 # Channels whose messages Remindly can remember. Forum posts are threads inside
 # a forum channel, so allowing the forum covers its posts (read in Phase 1b).
@@ -42,3 +44,19 @@ def missing_read_permissions(permissions: discord.Permissions) -> list[str]:
     if not permissions.read_message_history:
         missing.append("Read Message History")
     return missing
+
+
+async def record_guild(session: AsyncSession, guild: discord.Guild) -> Workspace:
+    """Record a server Remindly is in, with its owner as the installer.
+
+    Discord doesn't say who added a bot, so the owner stands in: it's who the
+    dashboard treats as the server's admin (Delete everything is theirs).
+    """
+    return await record_install(
+        session,
+        platform=Platform.DISCORD,
+        external_id=str(guild.id),
+        name=guild.name,
+        channels=readable_channels(guild),
+        installed_by=str(owner) if (owner := getattr(guild, "owner_id", None)) else None,
+    )

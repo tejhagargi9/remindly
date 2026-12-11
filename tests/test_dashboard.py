@@ -1032,3 +1032,80 @@ async def test_installing_somewhere_unrecorded_signs_nobody_in(
     success = slack_app._signed_in_after_install(dash_settings, sessionmaker, redis)
     response = await success(args)  # type: ignore[arg-type]
     assert "set-cookie" not in response.headers
+
+
+async def test_adding_remindly_to_discord_records_the_server_and_signs_you_in(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    dash_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After "Delete everything" the bot is still in the server, so no join
+    event comes: the API asks the bot over Redis, waits, then signs in."""
+    from remindly_api.dashboard import discord_install
+    from remindly_core.discord_links import RESYNC_CHANNEL
+
+    dash_settings.discord_client_id = "123"
+    dash_settings.discord_client_secret = SecretStr("s")
+    asked: list[str] = []
+
+    async def exchange(settings: Settings, code: str, *, redirect_to: str | None = None) -> dict:
+        assert redirect_to == "https://api.example.test/install/discord/callback"
+        return {"access_token": "t"}
+
+    async def identity(token: str) -> tuple[str, str, list[str]]:
+        return "D1", "tej", ["G1", "G2"]
+
+    async def publish(channel: str, message: str) -> int:
+        # Stands in for the bot: it hears the request and records the server.
+        assert channel == RESYNC_CHANNEL
+        asked.append(message)
+        await make_workspace(
+            sessionmaker, team=message, platform=Platform.DISCORD, installed_by="D1"
+        )
+        return 1
+
+    monkeypatch.setattr(discord_install, "exchange", exchange)
+    monkeypatch.setattr(discord_install, "identity", identity)
+    monkeypatch.setattr(redis, "publish", publish)
+
+    response = await discord_install.finish_install(
+        dash_settings,
+        sessionmaker,
+        redis,
+        callback_url="https://api.example.test/install/discord/callback",
+        code="c",
+        error=None,
+        guild_id="G1",
+        cookie=None,
+    )
+
+    assert asked == ["G1"]
+    assert response.headers["location"].endswith("/connected?platform=discord")
+    token = response.headers["set-cookie"].split(";", 1)[0].split("=", 1)[1]
+    session = await sessions.read(redis, token)
+    assert session is not None and session.external_user_id == "D1"
+    await sessions.end(redis, token)
+
+
+async def test_a_discord_owner_is_the_servers_admin(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+) -> None:
+    """The bot records the owner as the installer, so Delete everything shows."""
+    guild = await make_workspace(
+        sessionmaker, team="G1", platform=Platform.DISCORD, installed_by="OWNER"
+    )
+    token = await sessions.start(
+        redis,
+        workspace_id=guild,
+        platform=Platform.DISCORD,
+        external_user_id="OWNER",
+        name="owner",
+        ttl_seconds=600,
+    )
+    client.cookies.set("remindly_session", token)
+    me = (await client.get("/dashboard/me")).json()
+    assert me["is_admin"] is True
+    await sessions.end(redis, token)

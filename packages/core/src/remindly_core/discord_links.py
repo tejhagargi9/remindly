@@ -21,6 +21,11 @@ AUTHORIZE_URL = "https://discord.com/oauth2/authorize"
 TOKEN_URL = "https://discord.com/api/oauth2/token"  # noqa: S105 - a URL, not a secret
 API_BASE = "https://discord.com/api/v10"
 
+# Redis pub/sub channel. The API publishes a guild id here when someone adds
+# Remindly to a server; the bot, which can see the server, records it. Needed
+# because a bot that's already in the server gets no guild-join event.
+RESYNC_CHANNEL = "remindly:discord:resync"
+
 
 def sign_in_url(client_id: str, *, redirect_uri: str, state: str) -> str:
     """Discord's consent screen for signing in to the dashboard.
@@ -53,13 +58,16 @@ def invite_url(
     Without a redirect_uri Discord adds the bot and leaves the admin on its own
     "Authorized" screen, with nothing to do next. Given one — and it must be
     registered on the application's OAuth2 page, or Discord refuses the whole
-    link — it sends them back where we ask. The bot itself is recorded from the
-    gateway's guild-join event, so nothing here depends on the code Discord
-    returns; the redirect exists only so the person lands somewhere.
+    link — it sends them back where we ask, with a code that also signs them
+    in to the dashboard (hence the sign-in scopes alongside the bot's). The
+    server itself is recorded by the bot: from the guild-join event, or — when
+    the bot never left, as after "Delete everything" — when the API asks it to
+    over RESYNC_CHANNEL.
     """
+    scopes = BOT_SCOPES + SIGN_IN_SCOPES if redirect_uri else BOT_SCOPES
     params = {
         "client_id": client_id,
-        "scope": " ".join(BOT_SCOPES),
+        "scope": " ".join(scopes),
         "permissions": str(BOT_PERMISSIONS),
         "integration_type": "0",  # install to a server, not a user account
     }

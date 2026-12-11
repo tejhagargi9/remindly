@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from remindly_api import dashboard, slack
+from remindly_api.dashboard import discord_install
 from remindly_core import __version__, db, redis_client
 from remindly_core.check import (
     CheckRequest,
@@ -135,21 +136,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get(DISCORD_CALLBACK_PATH, tags=["install"], response_model=None)
     async def discord_installed(
-        code: str | None = None, error: str | None = None
+        request: Request,
+        code: str | None = None,
+        error: str | None = None,
+        guild_id: str | None = None,
     ) -> RedirectResponse:
         """Where Discord returns the admin once they've added Remindly.
 
-        There is nothing to exchange the code for: the bot is recorded when it
-        joins the guild, over the gateway. This exists so that authorising ends
-        somewhere that says what to do next, rather than on Discord's own
-        screen. The code is dropped here rather than carried into the website.
+        Records the server (via the bot) and signs them in, then lands on
+        "You're connected"; a cancel goes back to the dashboard. See
+        dashboard.discord_install.
         """
-        app_url = settings.public_app_url.rstrip("/")
-        if error or code is None:
-            # Cancelled, or Discord sent us back without one. Either way there
-            # is nothing to celebrate, so don't claim an install happened.
-            return RedirectResponse(f"{app_url}/#install", status_code=303)
-        return RedirectResponse(f"{app_url}/connected?platform=discord", status_code=303)
+        return await discord_install.finish_install(
+            settings,
+            sessionmaker,
+            redis,
+            callback_url=f"{settings.public_api_url.rstrip('/')}{DISCORD_CALLBACK_PATH}",
+            code=code,
+            error=error,
+            guild_id=guild_id,
+            cookie=request.cookies.get(settings.session_cookie_name),
+        )
 
     @app.get("/install/slack", tags=["install"], response_model=None)
     async def install_slack() -> RedirectResponse | JSONResponse:

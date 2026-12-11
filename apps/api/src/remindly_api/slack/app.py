@@ -7,14 +7,22 @@ Discord bot keeps its command apart from `bot.py`.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from redis.asyncio import Redis
 from slack_bolt.async_app import AsyncApp
 from slack_bolt.context.async_context import AsyncBoltContext
+from slack_bolt.oauth.async_callback_options import (
+    AsyncCallbackOptions,
+    AsyncFailureArgs,
+    AsyncSuccessArgs,
+)
 from slack_bolt.oauth.async_oauth_settings import AsyncOAuthSettings
+from slack_bolt.response import BoltResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from remindly_api.dashboard.auth import _landing as dashboard_landing
 from remindly_api.slack import remindly_command
 from remindly_api.slack.installation_store import PostgresInstallationStore
 from remindly_api.slack.state_store import RedisOAuthStateStore
@@ -28,6 +36,30 @@ from remindly_core.slack_links import BOT_SCOPES, USER_SCOPES
 from remindly_core.workspaces import remove_workspace
 
 log = get_logger(__name__)
+
+
+async def _default_success(args: AsyncSuccessArgs) -> BoltResponse:
+    """Bolt's own success handling, which sends people on to success_url."""
+    return await args.default.success(args)
+
+
+def _back_to_dashboard(url: str) -> Callable[[AsyncFailureArgs], Awaitable[BoltResponse]]:
+    """A failed or cancelled install redirects to `url` instead of Bolt's page."""
+
+    async def failure(args: AsyncFailureArgs) -> BoltResponse:
+        log.info("slack.install_not_completed", reason=args.reason)
+        return BoltResponse(
+            status=302,
+            headers={
+                "Location": url,
+                # As Bolt's own handler does: the one-time state cookie is spent.
+                "Set-Cookie": args.settings.state_utils.build_set_cookie_for_deletion(),
+            },
+            body="",
+        )
+
+    return failure
+
 
 INSTALL_PATH = "/slack/install"
 REDIRECT_PATH = "/slack/oauth_redirect"
@@ -62,6 +94,13 @@ def build_slack_app(
         # land on Bolt's default "Installation successful!" page: a dead end
         # that doesn't mention the slash command they came here for.
         success_url=f"{settings.public_app_url.rstrip('/')}/connected?platform=slack",
+        # Cancel on Slack's Allow page: back to the dashboard, which explains
+        # and offers to install again, rather than Bolt's bare "Oops" page.
+        # (Bolt takes a failure_url but its renderer never uses it.)
+        callback_options=AsyncCallbackOptions(
+            success=_default_success,
+            failure=_back_to_dashboard(dashboard_landing(settings, error="install_cancelled")),
+        ),
         # Straight to Slack's consent screen: the website's "Add to Slack"
         # button shouldn't land on a second button.
         install_page_rendering_enabled=False,

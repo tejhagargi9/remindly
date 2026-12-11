@@ -205,3 +205,24 @@ async def test_install_starts_slacks_oauth_flow(migrated_db: str) -> None:
     assert f"user_scope={','.join(USER_SCOPES)}" in location
     # And the DM scopes are not among them.
     assert "search:read.im" not in location
+
+
+async def test_cancelling_the_install_goes_back_to_the_dashboard() -> None:
+    """Cancel on Slack's Allow page lands on the dashboard, which explains and
+    offers to install again, rather than Bolt's bare "Oops" page."""
+    from remindly_api.dashboard.auth import _landing
+
+    settings = _slack_settings()
+    app = create_app(settings)
+    async with LifespanManager(app):
+        client = await _client(app)
+        async with client:
+            response = await client.get(
+                "/slack/oauth_redirect",
+                params={"error": "access_denied", "state": "whatever"},
+                follow_redirects=False,
+            )
+
+    assert response.status_code == 302
+    assert response.headers["location"] == _landing(settings, error="install_cancelled")
+    assert response.headers["location"].endswith("?error=install_cancelled")

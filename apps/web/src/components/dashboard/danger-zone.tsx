@@ -11,6 +11,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ApiError, SignedOut, wipeWorkspace } from "@/lib/dashboard-api";
+import { markSlackReinstall } from "@/lib/dashboard-marker";
 import { site } from "@/lib/site";
 
 export function DangerZone({
@@ -38,6 +39,8 @@ export function DangerZone({
         // The install went with the data, and the app is still in Slack, so
         // signing in now only says "not installed". Go straight to Slack's
         // install page instead, which records the workspace from scratch.
+        // Remembered, so coming back without finishing still offers install.
+        markSlackReinstall();
         window.location.assign(site.install.slack);
         return;
       }

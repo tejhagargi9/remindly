@@ -31,3 +31,25 @@ function write(value: string, maxAge: number) {
 export const markSignedIn = () => write("1", 60 * 60 * 24 * 30);
 
 export const clearSignedIn = () => write("", 0);
+
+/**
+ * Set when a Slack workspace's data is deleted from the dashboard, cleared
+ * once Remindly is installed there again. While it's set, the sign-in page
+ * offers to install rather than sign in: signing in first only adds Slack's
+ * "Accept and Continue" screen before the install page anyway.
+ */
+const SLACK_REINSTALL = "remindly_slack_reinstall";
+
+function storage(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null; // Storage disabled: fall back to the normal sign-in.
+  }
+}
+
+export const markSlackReinstall = () => storage()?.setItem(SLACK_REINSTALL, "1");
+
+export const clearSlackReinstall = () => storage()?.removeItem(SLACK_REINSTALL);
+
+export const needsSlackReinstall = () => storage()?.getItem(SLACK_REINSTALL) === "1";

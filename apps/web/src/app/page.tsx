@@ -131,6 +131,13 @@ export default function Home() {
                 </li>
               ))}
             </ol>
+            <p className="mt-14 text-[0.95rem] text-subtle">
+              First time setting it up, or helping a teammate?{" "}
+              <Link href="/how-it-works" className="font-medium text-fg underline underline-offset-3">
+                See the full setup guide
+              </Link>
+              .
+            </p>
           </div>
         </section>
 
@@ -197,9 +204,9 @@ export default function Home() {
                 steps={[
                   "Click Add to Discord.",
                   "On Discord's page, pick your server and click Authorize.",
-                  "You come back here and see your server connected. Remindly starts reading the channels you allow.",
+                  "Run /remindly-setup and choose which channels Remindly should read.",
                 ]}
-                after="Everyone in the server can use /remindly right away."
+                after="Once channels are chosen, everyone in the server can use /remindly."
               />
               <InstallPanel
                 platform="Slack"

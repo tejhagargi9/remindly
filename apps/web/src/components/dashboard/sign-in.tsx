@@ -55,6 +55,16 @@ export function SignIn({
         See how often Remindly caught something, and which nudges your team
         actually takes.
       </p>
+      <p className="mt-1.5 text-sm text-subtle">
+        New to Remindly?{" "}
+        <a
+          href={`${site.url}/how-it-works`}
+          className="text-lime-text underline underline-offset-2"
+        >
+          See how it works
+        </a>
+        .
+      </p>
 
       {message ? (
         <div

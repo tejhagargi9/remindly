@@ -16,6 +16,7 @@ export function SiteFooter() {
           <p className="font-medium text-fg">Product</p>
           <ul className="space-y-2 text-subtle">
             <li><Link className="hover:text-fg" href="/#how-it-works">How it works</Link></li>
+            <li><Link className="hover:text-fg" href="/how-it-works">Setup guide</Link></li>
             <li><Link className="hover:text-fg" href="/#install">Install</Link></li>
             <li><Link className="hover:text-fg" href="/#faq">FAQ</Link></li>
             <li><a className="hover:text-fg" href={site.dashboardUrl}>Dashboard</a></li>

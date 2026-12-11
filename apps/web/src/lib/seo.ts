@@ -63,6 +63,7 @@ export function absoluteUrl(path = "/") {
  */
 export const publicPages: { path: string; changeFrequency: "weekly" | "monthly" | "yearly"; priority: number }[] = [
   { path: "/", changeFrequency: "weekly", priority: 1 },
+  { path: "/how-it-works", changeFrequency: "monthly", priority: 0.7 },
   { path: "/security", changeFrequency: "monthly", priority: 0.6 },
   { path: "/privacy", changeFrequency: "yearly", priority: 0.4 },
   { path: "/terms", changeFrequency: "yearly", priority: 0.3 },

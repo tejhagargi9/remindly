@@ -11,7 +11,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ApiError, SignedOut, wipeWorkspace } from "@/lib/dashboard-api";
-import { markSlackReinstall } from "@/lib/dashboard-marker";
+import { markReinstall } from "@/lib/dashboard-marker";
 import { site } from "@/lib/site";
 
 export function DangerZone({
@@ -35,13 +35,14 @@ export function DangerZone({
     setError(null);
     try {
       await wipeWorkspace(workspaceId);
-      if (platform === "slack") {
-        // The install went with the data, and the app is still in Slack, so
-        // signing in now only says "not installed". Go straight to Slack's
-        // install page instead, which records the workspace from scratch.
-        // Remembered, so coming back without finishing still offers install.
-        markSlackReinstall();
-        window.location.assign(site.install.slack);
+      if (platform === "slack" || platform === "discord") {
+        // The install went with the data, but the app is still in Slack or
+        // the server, so signing in now only finds "not installed". Go
+        // straight to the install page instead, which records it from
+        // scratch (and signs you back in). Remembered, so coming back
+        // without finishing still offers install rather than sign-in.
+        markReinstall(platform);
+        window.location.assign(site.install[platform]);
         return;
       }
       // Everyone is signed out, this tab included, so start again from the top.
@@ -71,7 +72,9 @@ export function DangerZone({
         installs Remindly again.
         {platform === "slack"
           ? " Afterwards you'll go straight to Slack to install it fresh."
-          : null}
+          : platform === "discord"
+            ? " Afterwards you'll go straight to Discord to add it to the server fresh."
+            : null}
       </p>
 
       {open ? (

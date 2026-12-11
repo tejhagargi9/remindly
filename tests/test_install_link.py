@@ -51,11 +51,20 @@ async def test_discord_callback_sends_you_somewhere_useful(settings: Settings) -
 
 
 async def test_a_cancelled_discord_install_doesnt_claim_success(settings: Settings) -> None:
-    """Discord returns an error, or no code at all, when someone backs out."""
+    """Discord returns an error, or no code at all, when someone backs out.
+    They go back to the dashboard, which explains and offers to add it again."""
     for query in ("?error=access_denied", ""):
         response = await _get(settings, f"/install/discord/callback{query}")
         assert response.status_code == 303
-        assert response.headers["location"].endswith("/#install")
+        assert response.headers["location"].endswith("?error=install_cancelled")
+
+
+def test_the_install_link_can_also_sign_you_in() -> None:
+    """With a redirect, the code Discord returns is used to sign in too."""
+    q = parse_qs(urlparse(invite_url("123", redirect_uri="https://x/cb")).query)
+    assert q["scope"] == ["bot applications.commands identify guilds"]
+    # Without a redirect there's no code to use, so no reason to ask.
+    assert parse_qs(urlparse(invite_url("123")).query)["scope"] == ["bot applications.commands"]
 
 
 async def test_install_endpoint_without_config(settings: Settings) -> None:

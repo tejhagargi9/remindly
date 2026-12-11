@@ -33,12 +33,14 @@ export const markSignedIn = () => write("1", 60 * 60 * 24 * 30);
 export const clearSignedIn = () => write("", 0);
 
 /**
- * Set when a Slack workspace's data is deleted from the dashboard, cleared
- * once Remindly is installed there again. While it's set, the sign-in page
- * offers to install rather than sign in: signing in first only adds Slack's
- * "Accept and Continue" screen before the install page anyway.
+ * Set when a workspace's data is deleted from the dashboard, cleared once
+ * Remindly is installed there again. While it's set, the sign-in page offers
+ * to install rather than sign in: signing in first only puts the platform's
+ * own "Authorize" screen in front of the install page anyway.
  */
-const SLACK_REINSTALL = "remindly_slack_reinstall";
+export type Platform = "slack" | "discord";
+
+const reinstallKey = (platform: Platform) => `remindly_${platform}_reinstall`;
 
 function storage(): Storage | null {
   try {
@@ -48,8 +50,11 @@ function storage(): Storage | null {
   }
 }
 
-export const markSlackReinstall = () => storage()?.setItem(SLACK_REINSTALL, "1");
+export const markReinstall = (platform: Platform) =>
+  storage()?.setItem(reinstallKey(platform), "1");
 
-export const clearSlackReinstall = () => storage()?.removeItem(SLACK_REINSTALL);
+export const clearReinstall = (platform: Platform) =>
+  storage()?.removeItem(reinstallKey(platform));
 
-export const needsSlackReinstall = () => storage()?.getItem(SLACK_REINSTALL) === "1";
+export const needsReinstall = (platform: Platform) =>
+  storage()?.getItem(reinstallKey(platform)) === "1";

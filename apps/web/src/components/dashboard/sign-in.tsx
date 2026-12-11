@@ -5,7 +5,7 @@
 import { DiscordLogo, SlackLogo } from "@/components/site/brand-icons";
 import { Button } from "@/components/ui/button";
 import { discordSignInUrl, signInUrl } from "@/lib/dashboard-api";
-import { needsSlackReinstall } from "@/lib/dashboard-marker";
+import { needsReinstall } from "@/lib/dashboard-marker";
 import { site } from "@/lib/site";
 
 const REASONS: Record<string, string> = {
@@ -33,9 +33,15 @@ export function SignIn({
   cookieBlocked?: boolean;
 }) {
   const message = reason ? (REASONS[reason] ?? REASONS.slack) : null;
-  // After a Slack wipe, install is the only useful next step; signing in
-  // would just put Slack's "Accept and Continue" screen in front of it.
-  const reinstall = needsSlackReinstall();
+  // After a wipe, install is the only useful next step; signing in would
+  // just put the platform's own consent screen in front of it.
+  const reinstallSlack = needsReinstall("slack");
+  const reinstallDiscord = needsReinstall("discord");
+  const reinstall = reinstallSlack || reinstallDiscord;
+  const deleted = [
+    reinstallSlack ? "Slack workspace" : null,
+    reinstallDiscord ? "Discord server" : null,
+  ].filter(Boolean);
 
   return (
     <main
@@ -102,17 +108,17 @@ export function SignIn({
 
       {reinstall ? (
         <p className="mt-5 rounded-xl border border-border bg-surface px-4 py-3 text-sm leading-relaxed text-fg">
-          Remindly&rsquo;s data for your Slack workspace was deleted. Install it
-          again to start fresh.
+          Remindly&rsquo;s data for your {deleted.join(" and ")} was deleted.
+          Install it again to start fresh.
         </p>
       ) : null}
       <Button
         size="lg"
         className="mt-6 w-full"
-        render={<a href={reinstall ? site.install.slack : signInUrl} />}
+        render={<a href={reinstallSlack ? site.install.slack : signInUrl} />}
       >
         <SlackLogo aria-hidden className="size-4" />
-        {reinstall ? "Install Remindly in Slack" : "Sign in with Slack"}
+        {reinstallSlack ? "Install Remindly in Slack" : "Sign in with Slack"}
       </Button>
       {/* Sign in where you installed it: the two are separate workspaces, and
           Remindly has no account linking them. */}
@@ -120,10 +126,12 @@ export function SignIn({
         size="lg"
         variant="outline"
         className="mt-2.5 w-full"
-        render={<a href={discordSignInUrl} />}
+        render={
+          <a href={reinstallDiscord ? site.install.discord : discordSignInUrl} />
+        }
       >
         <DiscordLogo aria-hidden className="size-4" />
-        Sign in with Discord
+        {reinstallDiscord ? "Install Remindly in Discord" : "Sign in with Discord"}
       </Button>
 
       <p className="mt-4 text-xs leading-relaxed text-subtle">

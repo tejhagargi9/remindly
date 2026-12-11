@@ -5,6 +5,8 @@ The /remindly command comes in a later phase.
 
 from __future__ import annotations
 
+import asyncio
+
 import discord
 from arq import ArqRedis, create_pool
 from arq.connections import RedisSettings
@@ -14,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from remindly_core import db, jobs
 from remindly_core.config import Settings
 from remindly_core.db import session_scope
+from remindly_core.discord_links import RESYNC_CHANNEL
 from remindly_core.ingest import (
     delete_messages,
     delete_platform_thread,
@@ -26,12 +29,15 @@ from remindly_core.workspaces import (
     get_workspace,
     list_channels,
     reconcile_workspaces,
-    record_install,
     remove_workspace,
     upsert_channel,
 )
 from remindly_discord import remindly_command, setup_command
-from remindly_discord.channels import channel_info, is_readable_type, readable_channels
+from remindly_discord.channels import (
+    channel_info,
+    is_readable_type,
+    record_guild,
+)
 from remindly_discord.ingest import Backfiller, parent_channel_id, store_page
 
 log = get_logger(__name__)
@@ -57,6 +63,7 @@ class RemindlyBot(discord.Client):
         self.backfiller = Backfiller(self)
         # "Post via Remindly" webhooks, by channel id.
         self.webhooks: dict[int, discord.Webhook] = {}
+        self._resync_task: asyncio.Task[None] | None = None
 
     async def setup_hook(self) -> None:
         await db.ping(self.engine)
@@ -64,6 +71,7 @@ class RemindlyBot(discord.Client):
         setup_command.register(self)
         remindly_command.register(self)
         await self._sync_commands()
+        self._resync_task = asyncio.create_task(self._listen_for_resync())
 
     async def _sync_commands(self) -> None:
         dev_guild = self.settings.discord_dev_guild_id
@@ -77,6 +85,8 @@ class RemindlyBot(discord.Client):
             log.info("discord.commands_synced", scope="global", count=len(synced))
 
     async def close(self) -> None:
+        if self._resync_task is not None:
+            self._resync_task.cancel()
         await super().close()
         if hasattr(self, "queue"):
             await self.queue.aclose()
@@ -88,13 +98,7 @@ class RemindlyBot(discord.Client):
         """Catch up on anything that happened while the bot was offline."""
         async with session_scope(self.sessionmaker) as session:
             for guild in self.guilds:
-                await record_install(
-                    session,
-                    platform=Platform.DISCORD,
-                    external_id=str(guild.id),
-                    name=guild.name,
-                    channels=readable_channels(guild),
-                )
+                await record_guild(session, guild)
             removed = await reconcile_workspaces(
                 session, Platform.DISCORD, [str(g.id) for g in self.guilds]
             )
@@ -116,14 +120,41 @@ class RemindlyBot(discord.Client):
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
         async with session_scope(self.sessionmaker) as session:
-            await record_install(
-                session,
-                platform=Platform.DISCORD,
-                external_id=str(guild.id),
-                name=guild.name,
-                channels=readable_channels(guild),
-            )
+            await record_guild(session, guild)
         log.info("discord.installed", guild_id=str(guild.id))
+
+    async def _listen_for_resync(self) -> None:
+        """Record a server the API says was just added to.
+
+        Adding Remindly to a server the bot is already in — as after "Delete
+        everything" on the dashboard — fires no guild-join event, so the API
+        asks over Redis instead. Reconnects if Redis drops.
+        """
+        while not self.is_closed():
+            try:
+                pubsub = self.queue.pubsub()
+                await pubsub.subscribe(RESYNC_CHANNEL)
+                async for message in pubsub.listen():
+                    if message.get("type") != "message":
+                        continue
+                    await self.resync_guild(
+                        str(message["data"], "utf-8")
+                        if isinstance(message["data"], bytes)
+                        else str(message["data"])
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("discord.resync_listener_failed")
+                await asyncio.sleep(5)
+
+    async def resync_guild(self, guild_id: str) -> None:
+        guild = self.get_guild(int(guild_id)) if guild_id.isdigit() else None
+        if guild is None:
+            return  # Not in it (yet): guild-join records it when the bot arrives.
+        async with session_scope(self.sessionmaker) as session:
+            await record_guild(session, guild)
+        log.info("discord.resynced", guild_id=guild_id)
 
     async def on_guild_remove(self, guild: discord.Guild) -> None:
         async with session_scope(self.sessionmaker) as session:

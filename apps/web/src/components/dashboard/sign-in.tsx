@@ -45,12 +45,23 @@ export function SignIn({
       </p>
 
       {message ? (
-        <p
+        <div
           role="alert"
           className="mt-5 rounded-xl border border-border bg-surface px-4 py-3 text-sm text-fg"
         >
           {message}
-        </p>
+          {/* Signing in can't fix this one, so offer the step that does. */}
+          {reason === "not_installed" ? (
+            <span className="mt-2 flex gap-4">
+              <a className="font-medium underline" href={site.install.slack}>
+                Add to Slack
+              </a>
+              <a className="font-medium underline" href={site.install.discord}>
+                Add to Discord
+              </a>
+            </span>
+          ) : null}
+        </div>
       ) : null}
 
       {/* Slack said who you are and the session exists; the cookie just never

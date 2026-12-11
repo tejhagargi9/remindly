@@ -14,26 +14,38 @@
 import { Check, ChevronDown, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DiscordLogo, SlackLogo } from "@/components/site/brand-icons";
-import {
-  discordSignInUrl,
-  signInUrl,
-  type Workspace,
-} from "@/lib/dashboard-api";
+import { discordSignInUrl, type Workspace } from "@/lib/dashboard-api";
+import { needsReinstall } from "@/lib/dashboard-marker";
+import { site } from "@/lib/site";
 
-const CONNECT = [
-  {
-    platform: "slack",
-    label: "Connect Slack",
-    href: signInUrl,
-    Logo: SlackLogo,
-  },
-  {
-    platform: "discord",
-    label: "Connect Discord",
-    href: discordSignInUrl,
-    Logo: DiscordLogo,
-  },
-];
+/**
+ * Slack always goes to the install link: it's needed the first time and after
+ * "Delete everything", and on a workspace that already has Remindly Slack just
+ * confirms it. Either way the install signs you in, keeping the other
+ * platform. "Sign in with Slack" would only add Slack's "Accept and Continue"
+ * screen in front of that.
+ *
+ * Discord signs in unless this browser deleted its server: adding the bot
+ * needs Manage Server, which most members of a server don't have, while
+ * signing in works for anyone (and goes on to "Add to server" if none of
+ * their servers has Remindly).
+ */
+function connectOptions() {
+  return [
+    {
+      platform: "slack",
+      label: "Connect Slack",
+      href: site.install.slack,
+      Logo: SlackLogo,
+    },
+    {
+      platform: "discord",
+      label: "Connect Discord",
+      href: needsReinstall("discord") ? site.install.discord : discordSignInUrl,
+      Logo: DiscordLogo,
+    },
+  ];
+}
 
 export function WorkspaceSwitcher({
   workspaces,
@@ -63,7 +75,7 @@ export function WorkspaceSwitcher({
     };
   }, [open]);
 
-  const missing = CONNECT.filter((c) => !platforms.includes(c.platform));
+  const missing = connectOptions().filter((c) => !platforms.includes(c.platform));
   if (workspaces.length < 2 && missing.length === 0) return null;
   const here = workspaces.find((w) => w.id === current);
 
